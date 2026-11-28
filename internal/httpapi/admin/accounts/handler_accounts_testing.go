@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
 	"strings"
 	"sync"
@@ -15,6 +16,8 @@ import (
 	"ds2api/internal/config"
 	dsclient "ds2api/internal/deepseek/client"
 	"ds2api/internal/geminiweb"
+	"ds2api/internal/muse"
+	"ds2api/internal/netsafe"
 	"ds2api/internal/prompt"
 	"ds2api/internal/promptcompat"
 	"ds2api/internal/sse"
@@ -118,6 +121,13 @@ func (h *Handler) testAccount(ctx context.Context, acc config.Account, model, me
 		}
 		_ = h.Store.UpdateAccountTestStatus(identifier, status)
 	}()
+
+	if acc.IsMuse() {
+		// A Muse account has no DeepSeek token and no password: the only real
+		// check is the worker opening a session against muse.ai.
+		h.testMuseAccount(ctx, acc, result)
+		return result
+	}
 
 	if acc.IsGemini() {
 		client, err := geminiweb.DefaultRuntime().GetClient(ctx, acc, h.Store)
@@ -284,7 +294,15 @@ func (h *Handler) testAPI(w http.ResponseWriter, r *http.Request) {
 		}
 		apiKey = keys[0]
 	}
-	host := r.Host
+	host := strings.TrimSpace(r.Host)
+	hostForCheck := host
+	if h, _, splitErr := net.SplitHostPort(host); splitErr == nil {
+		hostForCheck = h
+	}
+	if err := netsafe.CheckSelfTestHost(hostForCheck); err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"success": false, "error": err.Error()})
+		return
+	}
 	scheme := "http"
 	if strings.Contains(strings.ToLower(host), "vercel") || strings.Contains(strings.ToLower(r.Header.Get("X-Forwarded-Proto")), "https") {
 		scheme = "https"
@@ -372,6 +390,39 @@ func (h *Handler) deleteAllSessions(w http.ResponseWriter, r *http.Request) {
 	}
 
 	writeJSON(w, http.StatusOK, map[string]any{"success": true, "message": "删除成功"})
+}
+
+// testMuseAccount validates one Muse session through the worker probe. It
+// never invents a quota and never falls back to a DeepSeek login.
+func (h *Handler) testMuseAccount(ctx context.Context, acc config.Account, out map[string]any) {
+	if strings.TrimSpace(acc.Cookies) == "" {
+		out["message"] = "Muse 账号缺少 cookies (hatch_sess)"
+		return
+	}
+	probeCtx, cancel := context.WithTimeout(ctx, 45*time.Second)
+	defer cancel()
+	probe, err := muse.ProbeAccount(probeCtx, acc, h.Store)
+	if err != nil {
+		out["message"] = "Muse worker 会话检测失败: " + err.Error()
+		return
+	}
+	out["model"] = "muse"
+	if probe.Quota != nil {
+		out["muse_quota"] = probe.Quota
+	}
+	switch probe.Status {
+	case "ok":
+		out["success"] = true
+		out["message"] = "Muse 会话有效"
+	case "expired":
+		out["message"] = "Muse 会话已失效，请重新导入 cookie"
+	default:
+		detail := probe.Error
+		if detail == "" {
+			detail = "unknown error"
+		}
+		out["message"] = "Muse 会话检测失败: " + detail
+	}
 }
 
 func formatMuteUntil(muteUntil float64) string {

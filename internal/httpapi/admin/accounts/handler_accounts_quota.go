@@ -13,6 +13,7 @@ import (
 
 	"ds2api/internal/config"
 	"ds2api/internal/geminiweb"
+	"ds2api/internal/muse"
 )
 
 const (
@@ -32,8 +33,13 @@ func (h *Handler) getAccountQuota(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	if acc.IsMuse() {
+		h.writeMuseQuota(w, r, acc)
+		return
+	}
+
 	if !acc.IsGemini() {
-		writeJSON(w, http.StatusBadRequest, map[string]any{"detail": "仅支持查询 Gemini 账号的配额与用量"})
+		writeJSON(w, http.StatusBadRequest, map[string]any{"detail": "仅支持查询 Gemini / Muse 账号的配额与用量"})
 		return
 	}
 
@@ -57,6 +63,29 @@ func (h *Handler) getAccountQuota(w http.ResponseWriter, r *http.Request) {
 
 	quotaSummary.Identifier = acc.Identifier()
 	writeJSON(w, http.StatusOK, quotaSummary)
+}
+
+// writeMuseQuota reports the session state the worker actually observed. Muse
+// publishes no token allowance, so this never fabricates numbers.
+func (h *Handler) writeMuseQuota(w http.ResponseWriter, r *http.Request, acc config.Account) {
+	if strings.TrimSpace(acc.Cookies) == "" {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"detail": "Muse 账号未配置 cookies (hatch_sess)"})
+		return
+	}
+	ctx, cancel := context.WithTimeout(r.Context(), 45*time.Second)
+	defer cancel()
+	probe, err := muse.ProbeAccount(ctx, acc, h.Store)
+	if err != nil {
+		writeJSON(w, http.StatusBadGateway, map[string]any{"detail": fmt.Sprintf("Muse 会话检测失败: %v", err)})
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{
+		"identifier": acc.Identifier(),
+		"provider":   "muse",
+		"status":     probe.Status,
+		"quota":      probe.Quota,
+		"error":      probe.Error,
+	})
 }
 
 func (h *Handler) getAllGeminiQuotas(w http.ResponseWriter, r *http.Request) {
