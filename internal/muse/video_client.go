@@ -83,7 +83,7 @@ func (c *Client) buildVideoPayload(req mediacompat.VideoRequest) map[string]any 
 		"request_id": fmt.Sprintf("muse_vid_%d", time.Now().UnixNano()),
 		"account":    c.accountPayload(),
 		"model":      workerMediaModel(req.ResolvedModel, req.RequestedModel),
-		"prompt":     req.Prompt,
+		"prompt":     req.PromptForUpstream(),
 		"caller_id":  req.CallerID,
 		"references": references,
 		"options":    map[string]any{},
@@ -93,6 +93,9 @@ func (c *Client) buildVideoPayload(req mediacompat.VideoRequest) map[string]any 
 	}
 	if req.Size != "" {
 		payload["size"] = req.Size
+	}
+	if req.AspectRatio != "" {
+		payload["aspect_ratio"] = req.AspectRatio
 	}
 	return payload
 }

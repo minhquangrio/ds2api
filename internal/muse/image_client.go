@@ -55,7 +55,7 @@ func (c *Client) buildImagePayload(req mediacompat.ImageRequest) map[string]any 
 		"request_id":      fmt.Sprintf("muse_img_%d", time.Now().UnixNano()),
 		"account":         c.accountPayload(),
 		"model":           workerMediaModel(req.ResolvedModel, req.RequestedModel),
-		"prompt":          req.Prompt,
+		"prompt":          req.PromptForUpstream(),
 		"mode":            mode,
 		"n":               req.N,
 		"response_format": req.ResponseFormat,
@@ -65,6 +65,9 @@ func (c *Client) buildImagePayload(req mediacompat.ImageRequest) map[string]any 
 	}
 	if req.Size != "" {
 		payload["size"] = req.Size
+	}
+	if req.AspectRatio != "" {
+		payload["aspect_ratio"] = req.AspectRatio
 	}
 	return payload
 }
@@ -163,10 +166,15 @@ func workerError(status int, raw []byte) error {
 	if message == "" {
 		message = truncateBytes(raw, 400)
 	}
+	code := strings.ToLower(strings.TrimSpace(errData.Code))
 	if errData.Code != "" {
 		message = fmt.Sprintf("%s: %s", errData.Code, message)
 	}
 	switch {
+	case code == "queue_full":
+		return fmt.Errorf("%w: %s", ErrMuseQueueFull, message)
+	case status == http.StatusConflict:
+		return fmt.Errorf("%w: %s", ErrMuseConflict, message)
 	case status == http.StatusTooManyRequests || strings.Contains(strings.ToLower(message), "rate limit"):
 		return fmt.Errorf("%w: %s", ErrMuseThrottled, message)
 	case status == http.StatusUnauthorized:

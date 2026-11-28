@@ -11,6 +11,11 @@ var (
 	ErrAllMuseAccountsCoolingDown = errors.New("all upstream muse accounts are cooling down")
 	ErrMuseUnauthorized           = errors.New("muse authentication failed (check session cookies)")
 	ErrMuseInvalidModel           = errors.New("unsupported muse model for operation")
+	// ErrMuseConflict is a worker-side 409: an Idempotency-Key reused with a
+	// different request. It is the caller's problem, not an upstream fault.
+	ErrMuseConflict = errors.New("muse worker request conflict")
+	// ErrMuseQueueFull is the worker's admission cap for async image tasks.
+	ErrMuseQueueFull = errors.New("muse image queue is full")
 )
 
 // IsThrottledError reports whether the error represents upstream rate limiting or throttling.
