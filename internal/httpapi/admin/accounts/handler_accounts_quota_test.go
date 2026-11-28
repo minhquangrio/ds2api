@@ -29,7 +29,7 @@ func TestGetAccountQuota_NotGemini(t *testing.T) {
 	if err := json.Unmarshal(rec.Body.Bytes(), &res); err != nil {
 		t.Fatalf("unmarshal error: %v", err)
 	}
-	if detail, _ := res["detail"].(string); detail != "仅支持查询 Gemini 账号的配额与用量" {
+	if detail, _ := res["detail"].(string); detail != "仅支持查询 Gemini / Muse 账号的配额与用量" {
 		t.Fatalf("unexpected detail: %s", detail)
 	}
 }
@@ -61,5 +61,15 @@ func TestGetAllGeminiQuotas_NoGeminiAccounts(t *testing.T) {
 	}
 	if res.Total != 0 || len(res.Accounts) != 0 {
 		t.Fatalf("expected total 0 and empty accounts, got total=%d accounts=%v", res.Total, res.Accounts)
+	}
+}
+
+func TestGetAccountQuota_MuseMissingCookies(t *testing.T) {
+	router := newHTTPAdminHarness(t, `{"accounts":[{"name":"muse-empty","provider":"muse"}]}`, &testingDSMock{})
+
+	rec := httptest.NewRecorder()
+	router.ServeHTTP(rec, adminReq(http.MethodGet, "/accounts/muse-empty/quota", nil))
+	if rec.Code != http.StatusBadRequest {
+		t.Fatalf("expected 400 for Muse account without cookies, got %d body=%s", rec.Code, rec.Body.String())
 	}
 }
