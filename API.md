@@ -118,9 +118,12 @@ Gemini 兼容客户端还可以使用 `x-goog-api-key`、`?key=` 或 `?api_key=`
 | POST | `/v1/images/generations` | 业务 | Muse 文生图（OpenAI Images 兼容） |
 | POST | `/v1/images/edits` | 业务 | Muse 参考图编辑（multipart 或 JSON data URI） |
 | GET | `/v1/images/media/{media_id}` | 业务 | 取回本次生成的图片字节（按调用方隔离） |
-| POST | `/v1/videos` | 业务 | 提交 Muse 异步视频任务 |
+| POST | `/v1/images/tasks` | 业务 | 异步图片任务（`/v1/images/tasks/edits` 为参考图编辑），立即 202 |
+| GET | `/v1/images/tasks` | 业务 | 列出本调用方的图片任务 |
+| GET | `/v1/images/tasks/{task_id}` | 业务 | 轮询图片任务；完成后返回 `data[]` |
+| POST | `/v1/videos` | 业务 | 提交 Muse 异步视频任务（别名 `/v1/videos/generations`） |
 | GET | `/v1/videos` | 业务 | 列出本调用方的视频任务 |
-| GET | `/v1/videos/{video_id}` | 业务 | 轮询视频任务状态 |
+| GET | `/v1/videos/{video_id}` | 业务 | 轮询视频任务状态（别名 `/v1/videos/generations/{id}`） |
 | GET | `/v1/videos/{video_id}/content` | 业务 | 下载已完成的视频字节 |
 | GET | `/anthropic/v1/models` | 无 | Claude 模型列表 |
 | POST | `/anthropic/v1/messages` | 业务 | Claude 消息接口 |
@@ -463,7 +466,10 @@ data: [DONE]
 | `prompt` | string | ✅ | 生成或编辑指令，空值返回 400 |
 | `n` | int | ❌ | 1–4（`DS2API_IMAGES_MAX_N` / worker `MUSE_IMAGE_MAX_N` 可下调），默认 1 |
 | `size` | string | ❌ | `1024x1024` 形式或 `auto`；其他格式返回 400 |
+| `aspect_ratio` | string | ❌ | `1:1` / `16:9` / `9:16` / `4:3` / `3:4` 等；写入上游指令 |
 | `response_format` | string | ❌ | `b64_json`（默认）或 `url` |
+| `async` | bool | ❌ | `true` 时改走任务队列，立即返回 202 与 task id（等价 `POST /v1/images/tasks`） |
+| `idempotency_key` | string | ❌ | 与 `Idempotency-Key` 头同义；同 key 同请求复用一个任务 |
 | `image` / `file` | 文件或 data URI | edits 必填 | 参考图：multipart 字段 `image`/`image[]`/`file`/`file[]`，或 JSON `data:image/...;base64,` 字符串（数组亦可） |
 
 约束与行为：
@@ -474,7 +480,30 @@ data: [DONE]
 - 结果只包含本次生成：worker 打开全新 thread（非空即 `thread_isolation_error`），只读最后一个 agent 气泡内的图片，用户上传预览不会被当输出；参考图上传无可见回执时返回 502 `upload_unconfirmed`，且不会提交 prompt。
 - `response_format=url` 时 `data[i].url` 指向本网关 `GET /v1/images/media/{media_id}`，仅生成者可用（他人 404）；媒体归属表是进程内 TTL（默认 30 分钟），多实例/Vercel 部署请用 `b64_json`。
 - 媒体不套用文本的空输出重试：提交后超时只返回失败（上游可能已计费），只有提交前的 429 才轮换账号。
+- `size` / `aspect_ratio` 不是上游参数：muse.ai 的输入框只有文本，网关把它们写成构图指令随 prompt 一起发送，因此不会被静默丢弃。
+- 图片返回原图尺寸：muse.ai 自 2026-11-19 起在聊天气泡里只画约 498px 的缩略图；worker 会点开图片查看器取更大的那张，取不到时回退缩略图并在 worker 日志记一条。
 - ⚠️ 媒体 DOM 选择器尚未用真实 Muse 账号验证，上线前请运行 `python scripts/muse_media_live_check.py`。
+
+### `POST /v1/images/tasks` / `POST /v1/images/tasks/edits`
+
+需要业务鉴权，只由 muse provider 服务；请求体与上面的 `generations` / `edits` 相同。用于反向代理或 Vercel 函数超时短于一次生图的场景：立即返回 202，由 worker 在后台完成并持久化。
+
+```
+POST /v1/images/tasks
+Idempotency-Key: optional-string
+
+{"model":"muse-image","prompt":"a red fox","n":1,"aspect_ratio":"3:4"}
+-> 202 {"id":"img_…","task_id":"img_…","object":"image.task","status":"queued","progress":0,"created_at":…}
+```
+
+- `status` 为任务生命周期：`queued` / `processing` / `completed` / `failed` / `interrupted`；完成前响应里没有 `data`。
+- 相同 `Idempotency-Key` + 相同请求返回同一个任务；同 key 不同请求返回 409 `conflict`。
+- 队列满（默认 8 个排队+运行中的任务，`MUSE_IMAGE_QUEUE_MAX`）返回 429 `queue_full`。
+- worker 重启不会重跑：进行中的任务变 `interrupted`（`error_code=job_interrupted`），结果字节仍在 `MUSE_MEDIA_DIR` 中按 TTL 保留。
+
+### `GET /v1/images/tasks/{task_id}` / `GET /v1/images/tasks`
+
+需要业务鉴权，按调用方隔离（worker 校验 `caller_id`，他人查询为 404）。轮询返回任务对象；`completed` 时附带 `data[]`，元素结构与同步图片接口一致（`b64_json`，或 `response_format=url` 时指向本网关 `/v1/images/media/{media_id}`）。`GET /v1/images/tasks` 列出本调用方最新的任务（`?limit=`，默认 50）。
 
 ### `POST /v1/videos` / `GET /v1/videos[/{id}][/content]`
 
@@ -484,11 +513,12 @@ data: [DONE]
 | --- | --- | --- | --- |
 | `model` | string | ✅ | `muse-video` |
 | `prompt` | string | ✅ | 视频指令 |
-| `seconds` | int | ❌ | 1–60，其他值返回 400 |
-| `size` | string | ❌ | 透传给上游 |
-| `input_reference` / `image` | file | ❌ | 参考帧（multipart） |
+| `seconds` | int | ❌ | 1–60，其他值返回 400；写入上游指令（muse.ai 无时长参数） |
+| `size` | string | ❌ | 构图/画幅提示，写入上游指令 |
+| `aspect_ratio` | string | ❌ | `16:9` / `9:16` 等，写入上游指令 |
+| `input_reference` / `image` | file | ❌ | 参考帧（multipart）；多张时第一张为首帧 |
 
-- `POST` 返回 201 与 `{id, object:"video", status, progress, created_at, ...}`；状态为 `queued`/`processing`/`completed`/`failed`/`interrupted`。
+- `POST /v1/videos` 返回 201 与 `{id, object:"video", status, progress, created_at, ...}`；状态为 `queued`/`processing`/`completed`/`failed`/`interrupted`。`/v1/videos/generations` 与 `/v1/videos/generations/{id}` 是等价别名。
 - `GET /v1/videos/{id}` 与 `GET /v1/videos/{id}/content` 按调用方隔离：worker 校验 `caller_id`，他人查询为 404；未完成取内容返回 409 `job_incomplete`。
 - worker 重启不会悄悄重跑：运行中的任务变成 `interrupted`（`error_code=job_interrupted`），结果字节保存在 `MUSE_MEDIA_DIR`（默认 24 小时 TTL）。
 

@@ -209,3 +209,41 @@ func TestTestAccount_MessageModeUsesVisionModelTypeForVisionModel(t *testing.T) 
 		t.Fatalf("expected model_type vision, got %#v", got)
 	}
 }
+
+// TestTestAccount_MuseUsesWorkerProbe is the regression for a Muse account
+// being sent through the DeepSeek login/session flow: it must ask the worker
+// for a session verdict instead, and report expiry without inventing success.
+func TestTestAccount_MuseUsesWorkerProbe(t *testing.T) {
+	probe := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/v1/account/probe" {
+			t.Errorf("unexpected worker path %q", r.URL.Path)
+			w.WriteHeader(http.StatusNotFound)
+			return
+		}
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"status": "expired", "account_id": "muse-1", "error": "session expired",
+		})
+	}))
+	defer probe.Close()
+	t.Setenv("DS2API_MUSE_WORKER_URL", probe.URL)
+	t.Setenv("DS2API_CONFIG_JSON", `{"accounts":[{"name":"muse-1","provider":"muse","cookies":"hatch_sess=x"}]}`)
+	store := config.LoadStore()
+	ds := &testingDSMock{}
+	h := &Handler{Store: store, DS: ds}
+	acc, ok := store.FindAccount("muse-1")
+	if !ok {
+		t.Fatal("expected the Muse account")
+	}
+
+	result := h.testAccount(context.Background(), acc, "muse", "")
+
+	if success, _ := result["success"].(bool); success {
+		t.Fatalf("an expired Muse session must not report success: %#v", result)
+	}
+	if msg, _ := result["message"].(string); !strings.Contains(msg, "失效") {
+		t.Fatalf("expected a session-expiry message, got %q", msg)
+	}
+	if ds.loginCalls != 0 || ds.createSessionCalls != 0 {
+		t.Fatalf("Muse must not run DeepSeek login: login=%d session=%d", ds.loginCalls, ds.createSessionCalls)
+	}
+}

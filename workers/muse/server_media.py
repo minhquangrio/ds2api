@@ -10,13 +10,12 @@ from __future__ import annotations
 
 import asyncio
 import logging
-import os
 import time
 from typing import Optional, Tuple
 
 from aiohttp import web
 
-from .chat_js import IMAGE_MODELS, VIDEO_MODELS
+from .chat_js import VIDEO_MODELS
 from .driver_base import MuseDriver
 from .http_common import (
     DRIVER_KEY,
@@ -27,6 +26,7 @@ from .http_common import (
     read_json,
     unauthorized,
 )
+from .image_tasks import validate_image_request
 from .job_store import STATUS_COMPLETED, STATUS_FAILED, JobRegistry
 from .media_protocol import (
     ImageCompletedEvent,
@@ -40,33 +40,11 @@ from .video_flow import video_content_extension
 
 logger = logging.getLogger("muse_worker.media")
 
-MAX_IMAGES = int(os.getenv("MUSE_IMAGE_MAX_N", "4"))
-MAX_REFERENCE_BYTES = int(os.getenv("MUSE_REFERENCE_MAX_BYTES", str(16 << 20)))
-RESPONSE_FORMATS = {"b64_json", "url"}
 JOB_FIELDS = ("status", "stage", "progress", "media_id", "content_type", "size_bytes", "error", "error_code")
 
 
 def _bad_request(message: str) -> web.Response:
     return error_response(message, "invalid_request", 400)
-
-
-def validate_image_request(request: ImageRequest, edit: bool) -> Optional[str]:
-    if request.model not in IMAGE_MODELS:
-        return f"image transport accepts muse-image only, got {request.model!r}"
-    if not request.prompt.strip():
-        return "prompt must not be empty"
-    if request.n < 1 or request.n > MAX_IMAGES:
-        return f"n must be between 1 and {MAX_IMAGES}"
-    if request.response_format not in RESPONSE_FORMATS:
-        return "response_format must be b64_json or url"
-    if edit and not request.references:
-        return "an image edit needs at least one reference image"
-    for item in request.references:
-        if not item.data_base64:
-            return "reference image payload is empty"
-        if len(item.data_base64) * 3 // 4 > MAX_REFERENCE_BYTES:
-            return "reference image exceeds the configured size limit"
-    return None
 
 
 def validate_video_request(request: VideoRequest) -> Optional[str]:

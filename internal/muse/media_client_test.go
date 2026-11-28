@@ -420,3 +420,101 @@ func startMediaWorker(t *testing.T, reply *mediaReply) *mediaWorker {
 	worker.URL = server.URL
 	return worker
 }
+
+func TestImageTaskClientContracts(t *testing.T) {
+	worker := startMediaWorker(t, nil)
+	client, _ := newMediaClient(t, worker, "muse-task-account", "hatch_sess=fixture")
+	worker.reply = mediaReply{status: http.StatusAccepted, body: map[string]any{
+		"status": "ok", "id": "img_1", "task_id": "img_1", "task_status": "queued",
+		"model": "muse-image", "created_at": 1.0,
+	}}
+
+	task, err := client.CreateImageTask(context.Background(), imageRequest("generation"))
+	if err != nil {
+		t.Fatalf("create task: %v", err)
+	}
+	if task.ID != "img_1" || task.Status != "queued" || task.IsTerminal() {
+		t.Fatalf("task=%+v", task)
+	}
+	call := worker.last()
+	if call.path != "/v1/images/tasks" || call.payload["caller_id"] != "caller:me" {
+		t.Fatalf("create call: %s %+v", call.path, call.payload)
+	}
+
+	worker.reply = mediaReply{status: http.StatusOK, body: map[string]any{
+		"status": "ok", "id": "img_1", "task_status": "completed", "progress": 100,
+		"model": "muse-image", "created_at": 1.0, "updated_at": 2.0,
+		"data":  []any{map[string]any{"b64_json": "aGk=", "content_type": "image/png", "width": 1344, "height": 1792}},
+		"usage": map[string]any{"images": 1},
+	}}
+	polled, err := client.PollImageTask(context.Background(), "img_1", "caller:me")
+	if err != nil {
+		t.Fatalf("poll: %v", err)
+	}
+	if !polled.IsTerminal() || polled.Status != "completed" || len(polled.Items) != 1 {
+		t.Fatalf("polled=%+v", polled)
+	}
+	if polled.Items[0].B64JSON != "aGk=" || polled.Items[0].Width != 1344 {
+		t.Fatalf("item=%+v", polled.Items[0])
+	}
+	if !strings.Contains(worker.last().query, "caller_id=caller%3Ame") {
+		t.Fatalf("ownership must be forwarded: %q", worker.last().query)
+	}
+
+	worker.reply = mediaReply{status: http.StatusOK, body: map[string]any{
+		"status": "ok", "data": []any{
+			map[string]any{"id": "img_1", "task_status": "completed"},
+			map[string]any{"id": "img_2", "task_status": "failed", "error_code": "browser_error"},
+		},
+	}}
+	tasks, err := client.ListImageTasks(context.Background(), "caller:me")
+	if err != nil || len(tasks) != 2 || tasks[1].ErrorCode != "browser_error" {
+		t.Fatalf("tasks=%+v err=%v", tasks, err)
+	}
+}
+
+func TestImageTaskForeignCallerIsNotFound(t *testing.T) {
+	reply := mediaReply{status: http.StatusNotFound, body: map[string]any{"error": "image task not found", "code": "not_found"}}
+	worker := startMediaWorker(t, &reply)
+	client, _ := newMediaClient(t, worker, "muse-task-other", "hatch_sess=fixture")
+
+	_, err := client.PollImageTask(context.Background(), "img_x", "caller:not-the-owner")
+	if !errors.Is(err, ErrMuseJobNotFound) {
+		t.Fatalf("expected ErrMuseJobNotFound, got %v", err)
+	}
+	status, code := MediaErrorDetail(err)
+	if status != http.StatusNotFound || code != "not_found" {
+		t.Fatalf("detail: %d %q", status, code)
+	}
+}
+
+func TestWorkerConflictAndQueueFullKeepTheirStatus(t *testing.T) {
+	cases := []struct {
+		name   string
+		status int
+		code   string
+		want   error
+		want2  int
+	}{
+		{"conflict", http.StatusConflict, "conflict", ErrMuseConflict, http.StatusConflict},
+		{"queue full", http.StatusTooManyRequests, "queue_full", ErrMuseQueueFull, http.StatusTooManyRequests},
+	}
+	for _, testCase := range cases {
+		t.Run(testCase.name, func(t *testing.T) {
+			reply := mediaReply{status: testCase.status, body: map[string]any{
+				"error": "worker said no", "code": testCase.code,
+			}}
+			worker := startMediaWorker(t, &reply)
+			client, _ := newMediaClient(t, worker, "muse-err", "hatch_sess=fixture")
+
+			_, err := client.CreateImageTask(context.Background(), imageRequest("generation"))
+			if !errors.Is(err, testCase.want) {
+				t.Fatalf("expected %v, got %v", testCase.want, err)
+			}
+			status, _ := MediaErrorDetail(err)
+			if status != testCase.want2 {
+				t.Fatalf("status=%d want %d", status, testCase.want2)
+			}
+		})
+	}
+}

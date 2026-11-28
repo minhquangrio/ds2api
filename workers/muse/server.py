@@ -20,7 +20,9 @@ from .http_common import (
     SECRET_KEY,
     STORE_KEY,
     check_auth,
+    IMAGE_STORE_KEY,
 )
+from .image_task_store import ImageTaskRegistry
 from .job_store import JobRegistry
 from .protocol import (
     AccountInfo,
@@ -29,6 +31,7 @@ from .protocol import (
     ChatErrorEvent,
     ChatRequest,
 )
+from .server_image_tasks import add_image_task_routes
 from .server_media import add_media_routes
 
 logger = logging.getLogger("muse_worker.server")
@@ -49,9 +52,12 @@ def create_app(
         store = JobRegistry()
         store.blobs.purge_expired()
         store.purge_expired()
+    image_tasks = ImageTaskRegistry(store.root, store.blobs)
+    image_tasks.purge_expired()
     app[DRIVER_KEY] = driver
     app[SECRET_KEY] = secret or os.getenv("MUSE_WORKER_SECRET", "")
     app[STORE_KEY] = store
+    app[IMAGE_STORE_KEY] = image_tasks
     # Media jobs write their bytes through the same store the poll routes read.
     driver.bind_blobs(store.blobs)
 
@@ -202,6 +208,7 @@ def create_app(
     app.router.add_post("/v1/chat/completions", handle_chat_completions)
     app.router.add_post("/v1/account/probe", handle_probe)
     add_media_routes(app)
+    add_image_task_routes(app)
 
     async def on_cleanup(app_instance: web.Application) -> None:
         driver_to_close = app_instance.get(DRIVER_KEY)

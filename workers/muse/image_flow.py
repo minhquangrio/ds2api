@@ -22,6 +22,7 @@ from typing import Any, Dict, List, Optional
 from urllib.parse import urlsplit
 
 from .browser_session import DriverFailure
+from .image_viewer import fetch_full_image
 from .media_js import (
     FILE_INPUT_SELECTOR_JS,
     FETCH_MEDIA_B64_JS,
@@ -198,14 +199,24 @@ class ImageFlow:
                       blobs=None) -> List[ImageItem]:
         items: List[ImageItem] = []
         for src, meta in list(seen.items())[: request.n]:
-            data, mime = await read_media_bytes(self.context, self.page, src, DEFAULT_MAX_IMAGE_BYTES)
+            width = int(meta.get("width") or 0)
+            height = int(meta.get("height") or 0)
+
+            async def read(target: str) -> tuple[bytes, str]:
+                return await read_media_bytes(self.context, self.page, target, DEFAULT_MAX_IMAGE_BYTES)
+
+            original = await fetch_full_image(self.page, read, src, width, height)
+            if original is not None:
+                data, mime, width, height = original
+            else:
+                data, mime = await read(src)
             if not mime.startswith("image/"):
                 raise DriverFailure("Muse media payload is not a decodable image", "media_type_invalid", 502)
             entry = ImageItem(
                 b64_json=base64.b64encode(data).decode("ascii"),
                 content_type=mime,
-                width=int(meta.get("width") or 0),
-                height=int(meta.get("height") or 0),
+                width=width,
+                height=height,
             )
             if request.response_format == "url" and blobs is not None:
                 entry.media_id = blobs.store(data, mime)

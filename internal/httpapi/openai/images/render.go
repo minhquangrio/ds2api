@@ -65,3 +65,70 @@ func absoluteMediaURL(base string, item mediacompat.MediaItem) string {
 	}
 	return trimmed
 }
+
+// renderImageTask projects a queued image job onto the documented task shape.
+// `status` carries the job lifecycle (queued/processing/completed/failed/
+// interrupted) and `data` appears only once the worker finished the generation,
+// so a poll never returns a half-written picture.
+func renderImageTask(task mediacompat.ImageTask, requestedModel, base string) map[string]any {
+	model := strings.TrimSpace(task.Model)
+	if model == "" {
+		model = requestedModel
+	}
+	status := strings.TrimSpace(task.Status)
+	if status == "" {
+		status = "queued"
+	}
+	body := map[string]any{
+		"id":         task.ID,
+		"task_id":    task.ID,
+		"object":     "image.task",
+		"model":      model,
+		"status":     status,
+		"stage":      task.Stage,
+		"progress":   task.Progress,
+		"created_at": int64(task.CreatedAt),
+	}
+	if task.UpdatedAt > 0 {
+		body["updated_at"] = int64(task.UpdatedAt)
+	}
+	if task.Error != "" {
+		body["error"] = map[string]any{"message": task.Error, "code": task.ErrorCode}
+	}
+	if status == "completed" {
+		body["data"] = renderMediaItems(task.Items, base)
+		if len(task.Usage) > 0 {
+			body["usage"] = task.Usage
+		}
+		if task.ThreadURL != "" {
+			body["thread_url"] = task.ThreadURL
+		}
+	}
+	return body
+}
+
+// renderMediaItems uses the same item shape as a synchronous images response.
+func renderMediaItems(items []mediacompat.MediaItem, base string) []map[string]any {
+	out := make([]map[string]any, 0, len(items))
+	for _, item := range items {
+		entry := map[string]any{"content_type": item.ContentType}
+		if item.Width > 0 {
+			entry["width"] = item.Width
+		}
+		if item.Height > 0 {
+			entry["height"] = item.Height
+		}
+		switch {
+		case item.B64JSON != "":
+			entry["b64_json"] = item.B64JSON
+		case base != "" && (item.MediaID != "" || item.URL != ""):
+			// Same rendering as a synchronous url response: a gateway media
+			// route when an id exists, never an internal file name.
+			entry["url"] = absoluteMediaURL(base, item)
+		default:
+			entry["b64_json"] = ""
+		}
+		out = append(out, entry)
+	}
+	return out
+}

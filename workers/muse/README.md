@@ -39,6 +39,8 @@ model aliases are resolved by Go before any DeepSeek account/PoW preparation.
 | `POST /v1/chat/completions` | text chat | SSE (`delta`/`completed`/`error`) or JSON when `stream=false` |
 | `POST /v1/images/generations` | text to image | single-shot JSON `{created, data:[{b64_json\|url, media_id, content_type, width, height}]}` |
 | `POST /v1/images/edits` | reference image(s) + instruction | same envelope; `references[]` are required |
+| `POST /v1/images/tasks` / `POST /v1/images/tasks/edits` | queue a generation | `202 {id, task_status:"queued"}`; `Idempotency-Key` reuses the same task |
+| `GET /v1/images/tasks/{id}` / `GET /v1/images/tasks` | poll one / list this caller's tasks | task JSON with `data` only once completed; a foreign `caller_id` is 404 |
 | `POST /v1/videos` | submit an async job | `{task:{id,status,stage,progress,...}}`, job runs in the background |
 | `GET /v1/videos/{id}` / `GET /v1/videos` | poll one / list this caller's jobs | task JSON; a foreign `caller_id` is 404 |
 | `GET /v1/videos/{id}/content` | finished bytes | video bytes with `Content-Disposition` |
@@ -46,7 +48,15 @@ model aliases are resolved by Go before any DeepSeek account/PoW preparation.
 | `POST /v1/account/probe` | session validity | JSON, quota only from `/api/session` |
 
 Media requests carry `caller_id`; the worker keeps the job record and the blob,
-so polling survives restarts and one caller cannot read another's task. Image
+so polling survives restarts and one caller cannot read another's task. Async
+image tasks are persisted under `image_jobs/` with the same rule as video: a job
+that was still running at restart becomes `interrupted` (`job_interrupted`) and
+is never silently re-run.
+
+Image results are full size. Since 2026-11-19 muse.ai renders only a ~498px
+blob thumbnail in chat, so the worker opens the image viewer, takes the largest
+picture that appears (verified stable), closes the viewer, and falls back to the
+thumbnail with a log line when the viewer cannot open. Image
 responses are never streamed, and media is never retried automatically: a
 timeout after submission is reported as a failure because upstream may already
 have billed the generation.
@@ -55,12 +65,13 @@ have billed the generation.
 
 | Variable | Default | Meaning |
 | --- | --- | --- |
-| `MUSE_MEDIA_DIR` | `./data/muse_media` | blob + job store location |
+| `MUSE_MEDIA_DIR` | `./data/muse_media` | blob, `jobs/` (video) and `image_jobs/` (image tasks) store |
 | `MUSE_MEDIA_TTL_HOURS` | `24` | purge age for stored media and terminal jobs |
 | `MUSE_MEDIA_MAX_BYTES` | `67108864` | per-blob write cap |
 | `MUSE_IMAGE_MAX_BYTES` | `8388608` | per-image download cap (b64 must stay under the Go line limit) |
 | `MUSE_VIDEO_MAX_BYTES` | `67108864` | per-video download cap |
 | `MUSE_IMAGE_MAX_N` | `4` | images per request |
+| `MUSE_IMAGE_QUEUE_MAX` | `8` | queued + running `/v1/images/tasks` jobs before `429 queue_full` |
 | `MUSE_REFERENCE_MAX_BYTES` | `16777216` | accepted reference size |
 | `MUSE_IMAGE_TIMEOUT` / `MUSE_VIDEO_TIMEOUT` | `240` / `900` | per-operation deadlines |
 | `MUSE_MEDIA_ALLOWED_HOSTS` | `muse.ai` | hosts allowed to serve generated media (redirect checked too) |

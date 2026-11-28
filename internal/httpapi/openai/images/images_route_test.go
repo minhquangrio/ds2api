@@ -25,9 +25,11 @@ import (
 
 // capturedCall is what the fake worker saw from the gateway.
 type capturedCall struct {
-	path    string
-	secret  string
-	payload map[string]any
+	path        string
+	secret      string
+	payload     map[string]any
+	idempotency string
+	method      string
 }
 
 type fakeWorker struct {
@@ -52,7 +54,10 @@ func (f *fakeWorker) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	f.mu.Lock()
-	f.calls = append(f.calls, capturedCall{path: r.URL.Path, secret: r.Header.Get("X-Worker-Secret"), payload: payload})
+	f.calls = append(f.calls, capturedCall{
+		path: r.URL.Path, secret: r.Header.Get("X-Worker-Secret"), payload: payload,
+		idempotency: r.Header.Get("Idempotency-Key"), method: r.Method,
+	})
 	f.mu.Unlock()
 
 	if f.respond != nil {
@@ -190,7 +195,13 @@ func TestGenerationsSendsWorkerContractAndReturnsB64(t *testing.T) {
 	if call.payload["mode"] != "generation" {
 		t.Fatalf("mode=%v", call.payload["mode"])
 	}
-	if call.payload["prompt"] != "a red fox" || call.payload["n"] != float64(2) {
+	// Muse has no size parameter: the instruction must carry the caller's words
+	// plus the composition direction, not just the bare prompt.
+	prompt, _ := call.payload["prompt"].(string)
+	if !strings.Contains(prompt, "a red fox") || !strings.Contains(prompt, "1:1 square") {
+		t.Fatalf("prompt lost caller text or composition: %q", prompt)
+	}
+	if call.payload["n"] != float64(2) {
 		t.Fatalf("payload=%+v", call.payload)
 	}
 	if call.payload["size"] != "1024x1024" {
@@ -463,5 +474,86 @@ func TestAbsoluteMediaURLPrefersGatewayRoute(t *testing.T) {
 	withoutID := mediacompat.MediaItem{URL: "https://cdn.muse.ai/x.png"}
 	if got := absoluteMediaURL("https://gateway.example", withoutID); got != "https://cdn.muse.ai/x.png" {
 		t.Fatalf("absolute upstream url expected, got %q", got)
+	}
+}
+
+// TestAsyncGenerationQueuesATask proves async=true switches the caller to the
+// task API instead of holding the request open, and that polling renders the
+// finished media with the same item shape as a synchronous call.
+func TestAsyncGenerationQueuesATask(t *testing.T) {
+	worker := &fakeWorker{t: t, respond: func(path string) (int, any) {
+		switch {
+		case strings.HasPrefix(path, "/v1/images/tasks/"):
+			return http.StatusOK, map[string]any{
+				"status": "ok", "id": "img_1", "task_id": "img_1", "task_status": "completed",
+				"model": "muse-image", "progress": 100, "created_at": 1735689600,
+				"data": []any{map[string]any{
+					"b64_json": "aGVsbG8=", "content_type": "image/png", "width": 1344, "height": 1792,
+				}},
+			}
+		case path == "/v1/images/tasks":
+			return http.StatusAccepted, map[string]any{
+				"status": "ok", "id": "img_1", "task_id": "img_1", "task_status": "queued",
+				"model": "muse-image", "created_at": 1735689600,
+			}
+		default:
+			return http.StatusInternalServerError, map[string]any{"error": "unexpected path " + path}
+		}
+	}}
+	_, router, _ := newTestHandler(t, worker)
+
+	rec := httptest.NewRecorder()
+	router.ServeHTTP(rec, authed("POST", "/v1/images/generations", `{"model":"muse-image","prompt":"cat","async":true}`))
+	if rec.Code != http.StatusAccepted {
+		t.Fatalf("status=%d body=%s", rec.Code, rec.Body.String())
+	}
+	body := decodeBody(t, rec)
+	if body["id"] != "img_1" || body["status"] != "queued" || body["object"] != "image.task" {
+		t.Fatalf("task body=%+v", body)
+	}
+	if _, hasData := body["data"]; hasData {
+		t.Fatalf("a queued task must not advertise media it does not have: %+v", body)
+	}
+	call := worker.lastCall()
+	if call.path != "/v1/images/tasks" || call.payload["prompt"] == "" {
+		t.Fatalf("worker call=%+v", call)
+	}
+
+	poll := httptest.NewRequest("GET", "/v1/images/tasks/img_1", nil)
+	poll.Header.Set("Authorization", "Bearer fixture-key")
+	pollRec := httptest.NewRecorder()
+	router.ServeHTTP(pollRec, poll)
+	if pollRec.Code != http.StatusOK {
+		t.Fatalf("poll status=%d body=%s", pollRec.Code, pollRec.Body.String())
+	}
+	polled := decodeBody(t, pollRec)
+	if polled["status"] != "completed" {
+		t.Fatalf("poll body=%+v", polled)
+	}
+	item := firstDataItem(t, polled)
+	if item["b64_json"] != "aGVsbG8=" || item["width"] != float64(1344) {
+		t.Fatalf("finished item=%+v", item)
+	}
+}
+
+// TestImageTaskCreateForwardsIdempotencyKey keeps a retried submission from
+// billing a second generation.
+func TestImageTaskCreateForwardsIdempotencyKey(t *testing.T) {
+	worker := &fakeWorker{t: t, respond: func(string) (int, any) {
+		return http.StatusAccepted, map[string]any{
+			"status": "ok", "id": "img_2", "task_id": "img_2", "task_status": "queued", "model": "muse-image",
+		}
+	}}
+	_, router, _ := newTestHandler(t, worker)
+
+	req := authed("POST", "/v1/images/tasks", `{"model":"muse-image","prompt":"cat"}`)
+	req.Header.Set("Idempotency-Key", "k-123")
+	rec := httptest.NewRecorder()
+	router.ServeHTTP(rec, req)
+	if rec.Code != http.StatusAccepted {
+		t.Fatalf("status=%d body=%s", rec.Code, rec.Body.String())
+	}
+	if got := worker.lastCall().idempotency; got != "k-123" {
+		t.Fatalf("idempotency header=%q", got)
 	}
 }

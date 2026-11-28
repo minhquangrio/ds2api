@@ -123,6 +123,10 @@ func MediaErrorDetail(err error) (int, string) {
 		return http.StatusOK, ""
 	case errors.Is(err, ErrMuseInvalidModel):
 		return http.StatusBadRequest, "unsupported_model"
+	case errors.Is(err, ErrMuseConflict):
+		return http.StatusConflict, "conflict"
+	case errors.Is(err, ErrMuseQueueFull):
+		return http.StatusTooManyRequests, "queue_full"
 	case errors.Is(err, ErrMuseJobNotFound):
 		return http.StatusNotFound, "not_found"
 	case errors.Is(err, ErrAllMuseAccountsCoolingDown):
@@ -136,4 +140,38 @@ func MediaErrorDetail(err error) (int, string) {
 	default:
 		return http.StatusBadGateway, "upstream_error"
 	}
+}
+
+// ExecuteImageTask passes one queued image job to the worker. There is no
+// account rotation here: a queued job belongs to the account the worker was
+// handed, and rotation after submission would duplicate a billed generation.
+func ExecuteImageTask(
+	ctx context.Context,
+	a *auth.RequestAuth,
+	store any,
+	req mediacompat.ImageRequest,
+) (mediacompat.ImageTask, error) {
+	client, err := DefaultRuntime().GetClient(ctx, a.Account, store)
+	if err != nil {
+		return mediacompat.ImageTask{}, err
+	}
+	return client.CreateImageTask(ctx, req)
+}
+
+// PollImageTask reads a queued image job with the caller's own identity.
+func PollImageTask(ctx context.Context, a *auth.RequestAuth, store any, taskID string) (mediacompat.ImageTask, error) {
+	client, err := DefaultRuntime().GetClient(ctx, a.Account, store)
+	if err != nil {
+		return mediacompat.ImageTask{}, err
+	}
+	return client.PollImageTask(ctx, taskID, a.CallerID)
+}
+
+// ListImageTasks reads the caller's own image jobs.
+func ListImageTasks(ctx context.Context, a *auth.RequestAuth, store any) ([]mediacompat.ImageTask, error) {
+	client, err := DefaultRuntime().GetClient(ctx, a.Account, store)
+	if err != nil {
+		return nil, err
+	}
+	return client.ListImageTasks(ctx, a.CallerID)
 }

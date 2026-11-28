@@ -150,3 +150,44 @@ func TestPublicBaseURLAndMaxNFromEnv(t *testing.T) {
 		t.Fatalf("invalid env should fall back to the default, got %d", got)
 	}
 }
+
+func TestPromptForUpstreamCarriesCompositionAndDuration(t *testing.T) {
+	image, err := NormalizeImageRequest(aliasStore{}, map[string]any{
+		"model": "muse-image", "prompt": "a red fox", "size": "1024x1024",
+	}, SurfaceImagesGeneration, nil)
+	if err != nil {
+		t.Fatalf("normalize: %v", err)
+	}
+	prompt := image.PromptForUpstream()
+	if !strings.Contains(prompt, "a red fox") || !strings.Contains(prompt, "1:1 square") {
+		t.Fatalf("image prompt lost caller text or aspect: %q", prompt)
+	}
+
+	portrait := (ImageRequest{Prompt: "cat", AspectRatio: "9:16"}).PromptForUpstream()
+	if !strings.Contains(portrait, "9:16") {
+		t.Fatalf("explicit aspect ratio must reach upstream: %q", portrait)
+	}
+
+	video := VideoRequest{Prompt: "orbit", DurationSeconds: 8, AspectRatio: "16:9"}
+	videoPrompt := video.PromptForUpstream()
+	if !strings.Contains(videoPrompt, "orbit") || !strings.Contains(videoPrompt, "8 seconds") ||
+		!strings.Contains(videoPrompt, "16:9") {
+		t.Fatalf("video prompt lost duration or aspect: %q", videoPrompt)
+	}
+}
+
+func TestNormalizeImageRequestReadsAsyncAndAspect(t *testing.T) {
+	req, err := NormalizeImageRequest(aliasStore{}, map[string]any{
+		"model": "muse-image", "prompt": "cat", "async": "true",
+		"aspect_ratio": "3:4", "idempotency_key": "abc",
+	}, SurfaceImagesGeneration, nil)
+	if err != nil {
+		t.Fatalf("normalize: %v", err)
+	}
+	if !req.Async || req.AspectRatio != "3:4" || req.IdempotencyKey != "abc" {
+		t.Fatalf("async/aspect fields dropped: %+v", req)
+	}
+	if _, leaked := req.PassThrough["async"]; leaked {
+		t.Fatal("async must be handled, not passed through")
+	}
+}

@@ -169,7 +169,11 @@ func TestCreateReturnsTaskAndForwardsCaller(t *testing.T) {
 	if call.payload["caller_id"] == nil || call.payload["caller_id"] == "" {
 		t.Fatalf("caller id must be forwarded for ownership: %+v", call.payload)
 	}
-	if call.payload["prompt"] != "a slow orbit" || call.payload["duration"] != float64(6) {
+	prompt, _ := call.payload["prompt"].(string)
+	if !strings.Contains(prompt, "a slow orbit") || !strings.Contains(prompt, "6 seconds") {
+		t.Fatalf("prompt lost caller text or duration: %q", prompt)
+	}
+	if call.payload["duration"] != float64(6) {
 		t.Fatalf("payload=%+v", call.payload)
 	}
 	snapshot, err := history.Snapshot()
@@ -336,5 +340,32 @@ func TestRenderTaskErrorSurface(t *testing.T) {
 	}
 	if body["has_content"] != nil {
 		t.Fatal("a failed job has no content")
+	}
+}
+
+// TestVideoGenerationAliases proves the muse2api-compatible
+// /v1/videos/generations paths reach the same handlers as /v1/videos.
+func TestVideoGenerationAliases(t *testing.T) {
+	worker := &fakeWorker{t: t}
+	_, router, _ := newTestHandler(t, worker)
+
+	rec := httptest.NewRecorder()
+	router.ServeHTTP(rec, jsonRequest("/v1/videos/generations", `{"model":"muse-video","prompt":"orbit"}`))
+	if rec.Code != http.StatusCreated {
+		t.Fatalf("create alias status=%d body=%s", rec.Code, rec.Body.String())
+	}
+	if decode(t, rec)["id"] != "vid_1" {
+		t.Fatalf("alias create body=%+v", decode(t, rec))
+	}
+
+	poll := httptest.NewRequest(http.MethodGet, "/v1/videos/generations/vid_1", nil)
+	poll.Header.Set("Authorization", "Bearer fixture-key")
+	pollRec := httptest.NewRecorder()
+	router.ServeHTTP(pollRec, poll)
+	if pollRec.Code != http.StatusOK {
+		t.Fatalf("retrieve alias status=%d body=%s", pollRec.Code, pollRec.Body.String())
+	}
+	if decode(t, pollRec)["id"] != "vid_1" {
+		t.Fatalf("alias poll body=%+v", decode(t, pollRec))
 	}
 }

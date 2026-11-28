@@ -69,10 +69,14 @@ func NormalizeImageRequest(store config.ModelAliasReader, payload map[string]any
 		}
 	}
 	req.Quality = strings.TrimSpace(stringField(payload, "quality"))
+	req.AspectRatio = strings.TrimSpace(stringField(payload, "aspect_ratio"))
+	req.Async = boolField(payload, "async")
+	req.IdempotencyKey = strings.TrimSpace(stringField(payload, "idempotency_key"))
 
 	for key, value := range payload {
 		switch key {
-		case "model", "prompt", "n", "size", "response_format", "image", "file", "mask", "user":
+		case "model", "prompt", "n", "size", "aspect_ratio", "response_format", "quality",
+			"image", "file", "mask", "user", "async", "idempotency_key":
 		default:
 			req.PassThrough[key] = value
 		}
@@ -115,6 +119,14 @@ func NormalizeVideoRequest(store config.ModelAliasReader, payload map[string]any
 	}
 	req.ResponseModel = req.ResolvedModel
 	req.Size = strings.TrimSpace(stringField(payload, "size"))
+	req.AspectRatio = strings.TrimSpace(stringField(payload, "aspect_ratio"))
+	for key, value := range payload {
+		switch key {
+		case "model", "prompt", "size", "aspect_ratio", "seconds", "image", "input_reference", "user":
+		default:
+			req.PassThrough[key] = value
+		}
+	}
 	if raw, ok := payload["seconds"]; ok {
 		seconds, err := intField(raw)
 		if err != nil || seconds < 1 || seconds > 60 {
@@ -126,4 +138,25 @@ func NormalizeVideoRequest(store config.ModelAliasReader, payload map[string]any
 		return VideoRequest{}, err
 	}
 	return req, nil
+}
+
+// boolField accepts the loose truthy values JSON clients send for async.
+func boolField(payload map[string]any, key string) bool {
+	value, ok := payload[key]
+	if !ok || value == nil {
+		return false
+	}
+	switch typed := value.(type) {
+	case bool:
+		return typed
+	case string:
+		lower := strings.ToLower(strings.TrimSpace(typed))
+		return lower == "true" || lower == "1" || lower == "yes"
+	case float64:
+		return typed != 0
+	case int:
+		return typed != 0
+	default:
+		return false
+	}
 }

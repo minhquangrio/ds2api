@@ -118,9 +118,12 @@ Gemini-compatible clients can also send `x-goog-api-key`, `?key=`, or `?api_key=
 | POST | `/v1/images/generations` | Business | Muse text-to-image (OpenAI Images compatible) |
 | POST | `/v1/images/edits` | Business | Muse reference-image edit (multipart or JSON data URI) |
 | GET | `/v1/images/media/{media_id}` | Business | Fetch bytes of an image generated for this caller |
-| POST | `/v1/videos` | Business | Submit an async Muse video job |
+| POST | `/v1/images/tasks` | Business | Async image task (`/v1/images/tasks/edits` for reference edits), answers 202 immediately |
+| GET | `/v1/images/tasks` | Business | List this caller's image tasks |
+| GET | `/v1/images/tasks/{task_id}` | Business | Poll an image task; finished tasks carry `data[]` |
+| POST | `/v1/videos` | Business | Submit an async Muse video job (alias `/v1/videos/generations`) |
 | GET | `/v1/videos` | Business | List this caller's video jobs |
-| GET | `/v1/videos/{video_id}` | Business | Poll a video job |
+| GET | `/v1/videos/{video_id}` | Business | Poll a video job (alias `/v1/videos/generations/{id}`) |
 | GET | `/v1/videos/{video_id}/content` | Business | Download the finished video bytes |
 | GET | `/anthropic/v1/models` | None | Claude model list |
 | POST | `/anthropic/v1/messages` | Business | Claude messages |
@@ -463,7 +466,10 @@ Requires business auth. Served by the **muse** provider (configure `muse` plus t
 | `prompt` | string | ✅ | Generation or edit instruction; empty is 400 |
 | `n` | int | ❌ | 1–4 (lowerable via `DS2API_IMAGES_MAX_N` / worker `MUSE_IMAGE_MAX_N`), default 1 |
 | `size` | string | ❌ | `1024x1024` style or `auto`; other values are 400 |
+| `aspect_ratio` | string | ❌ | `1:1` / `16:9` / `9:16` / `4:3` / `3:4` etc.; written into the upstream instruction |
 | `response_format` | string | ❌ | `b64_json` (default) or `url` |
+| `async` | bool | ❌ | `true` queues the job and answers 202 with a task id (same as `POST /v1/images/tasks`) |
+| `idempotency_key` | string | ❌ | Same meaning as the `Idempotency-Key` header; an identical retry reuses one task |
 | `image` / `file` | file or data URI | required for edits | Reference image as multipart fields `image`/`image[]`/`file`/`file[]`, or a JSON `data:image/...;base64,` string (array allowed) |
 
 Behaviour and limits:
@@ -474,7 +480,30 @@ Behaviour and limits:
 - Only media from this call is returned: the worker opens a fresh thread (a non-empty baseline fails as `thread_isolation_error`), reads images from the last agent bubble only, and refuses to submit when the reference upload gets no visible acknowledgement (502 `upload_unconfirmed`).
 - With `response_format=url`, `data[i].url` points at this gateway's `GET /v1/images/media/{media_id}`, readable only by the caller that generated it (others get 404). That ownership table is an in-process TTL (30 minutes by default), so use `b64_json` on multi-instance or Vercel deployments.
 - Media never inherits the text empty-output retry: a timeout after submission only reports failure (the upstream job may already be billed); a pre-submission 429 rotates account.
+- `size` / `aspect_ratio` are not upstream parameters: the muse.ai composer only takes text, so the gateway turns them into composition direction inside the prompt instead of dropping them silently.
+- Images come back at full size: since 2026-11-19 muse.ai paints only a ~498px thumbnail in chat, so the worker opens the image viewer, keeps the larger picture, and falls back to the thumbnail (with a worker log line) when the viewer will not open.
 - ⚠️ The media DOM selectors are not yet verified against a live Muse.ai account. Run `python scripts/muse_media_live_check.py` before publishing the capability.
+
+### `POST /v1/images/tasks` / `POST /v1/images/tasks/edits`
+
+Business auth, muse provider only; the body is the same as `generations` / `edits`. Use it when a reverse proxy or a serverless function budget is shorter than one generation: the call answers 202 immediately and the worker finishes and persists the job.
+
+```
+POST /v1/images/tasks
+Idempotency-Key: optional-string
+
+{"model":"muse-image","prompt":"a red fox","n":1,"aspect_ratio":"3:4"}
+-> 202 {"id":"img_…","task_id":"img_…","object":"image.task","status":"queued","progress":0,"created_at":…}
+```
+
+- `status` is the job lifecycle: `queued` / `processing` / `completed` / `failed` / `interrupted`; there is no `data` before completion.
+- The same `Idempotency-Key` with the same request returns the same task; a changed body under the same key returns 409 `conflict`.
+- When the queue is full (default 8 queued plus running jobs, `MUSE_IMAGE_QUEUE_MAX`) the call returns 429 `queue_full`.
+- A worker restart never re-runs work: in-flight tasks become `interrupted` (`error_code=job_interrupted`), and result bytes stay in `MUSE_MEDIA_DIR` under the TTL.
+
+### `GET /v1/images/tasks/{task_id}` / `GET /v1/images/tasks`
+
+Business auth, caller-scoped (the worker checks `caller_id`; a foreign caller gets 404). Polling returns the task object; once `completed` it carries `data[]` with the same item shape as the synchronous images endpoint (`b64_json`, or a gateway `/v1/images/media/{media_id}` URL for `response_format=url`). `GET /v1/images/tasks` lists this caller's newest tasks (`?limit=`, default 50).
 
 ### `POST /v1/videos` / `GET /v1/videos[/{id}][/content]`
 
@@ -484,11 +513,12 @@ Business auth, muse provider only (`model` must be `muse-video`). Video is an as
 | --- | --- | --- | --- |
 | `model` | string | ✅ | `muse-video` |
 | `prompt` | string | ✅ | Video instruction |
-| `seconds` | int | ❌ | 1–60; anything else is 400 |
-| `size` | string | ❌ | Passed through to the upstream |
-| `input_reference` / `image` | file | ❌ | Reference frame (multipart) |
+| `seconds` | int | ❌ | 1–60; anything else is 400. Written into the instruction (muse.ai has no length parameter) |
+| `size` | string | ❌ | Framing hint, written into the instruction |
+| `aspect_ratio` | string | ❌ | `16:9` / `9:16` etc., written into the instruction |
+| `input_reference` / `image` | file | ❌ | Reference frame (multipart); with several images the first is the opening frame |
 
-- `POST` returns 201 with `{id, object:"video", status, progress, created_at, ...}`; status is `queued`/`processing`/`completed`/`failed`/`interrupted`.
+- `POST /v1/videos` returns 201 with `{id, object:"video", status, progress, created_at, ...}`; status is `queued`/`processing`/`completed`/`failed`/`interrupted`. `/v1/videos/generations` and `/v1/videos/generations/{id}` are equivalent aliases.
 - `GET /v1/videos/{id}` and `.../content` are caller-scoped: the worker checks `caller_id`, a foreign caller gets 404, and unfinished jobs return 409 `job_incomplete`.
 - A worker restart never silently re-runs work: in-flight jobs become `interrupted` (`error_code=job_interrupted`), and result bytes live in `MUSE_MEDIA_DIR` (24-hour TTL by default).
 

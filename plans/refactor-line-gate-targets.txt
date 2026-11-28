@@ -52,3 +52,11 @@ internal/httpapi/openai/images/routes.go
 internal/httpapi/openai/videos/handler.go
 internal/httpapi/openai/videos/render.go
 internal/httpapi/openai/videos/routes.go
+internal/muse/probe.go
+internal/muse/image_task_client.go
+internal/mediacompat/media_prompt.go
+internal/httpapi/openai/images/tasks.go
+workers/muse/image_tasks.py
+workers/muse/image_task_store.py
+workers/muse/server_image_tasks.py
+workers/muse/image_viewer.py

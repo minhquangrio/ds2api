@@ -55,16 +55,23 @@ type Reference struct {
 // ImageRequest is the normalized form of /v1/images/generations and
 // /v1/images/edits.
 type ImageRequest struct {
-	Surface          string
-	RequestedModel   string
-	ResolvedModel    string
-	ResponseModel    string
-	Provider         string
-	Prompt           string
-	N                int
-	Size             string
-	Quality          string
-	ResponseFormat   string
+	Surface        string
+	RequestedModel string
+	ResolvedModel  string
+	ResponseModel  string
+	Provider       string
+	Prompt         string
+	N              int
+	Size           string
+	AspectRatio    string
+	Quality        string
+	ResponseFormat string
+	// Async asks the worker to queue the generation and return a task id
+	// instead of holding the HTTP request open for the whole generation.
+	Async bool
+	// IdempotencyKey makes a repeated submission return the same task rather
+	// than billing a second generation.
+	IdempotencyKey   string
 	References       []Reference
 	PassThrough      map[string]any
 	ReferenceDataURI bool
@@ -86,6 +93,7 @@ type VideoRequest struct {
 	Prompt          string
 	DurationSeconds int
 	Size            string
+	AspectRatio     string
 	References      []Reference
 	PassThrough     map[string]any
 	CallerID        string
@@ -210,4 +218,33 @@ func MaxImagesPerRequestFromEnv() int {
 		return MaxImagesPerRequest
 	}
 	return value
+}
+
+// ImageTask is the polling state of an asynchronous image job. The worker owns
+// the record; the gateway only proxies it and enforces caller ownership.
+type ImageTask struct {
+	ID             string
+	Status         string
+	Stage          string
+	Model          string
+	Progress       int
+	CreatedAt      float64
+	UpdatedAt      float64
+	Error          string
+	ErrorCode      string
+	ResponseFormat string
+	// Items is populated only once the task completes.
+	Items []MediaItem
+	Usage map[string]any
+	// ThreadURL is the upstream conversation, when the worker reports one.
+	ThreadURL string
+}
+
+// IsTerminal reports whether polling can stop for this task state.
+func (t ImageTask) IsTerminal() bool {
+	switch strings.ToLower(strings.TrimSpace(t.Status)) {
+	case "completed", "failed", "cancelled", "interrupted":
+		return true
+	}
+	return false
 }

@@ -15,6 +15,9 @@ logger = logging.getLogger("muse_worker.http")
 DRIVER_KEY: web.AppKey[MuseDriver] = web.AppKey("driver", MuseDriver)
 SECRET_KEY: web.AppKey[str] = web.AppKey("secret", str)
 STORE_KEY: web.AppKey[JobRegistry] = web.AppKey("job_store", JobRegistry)
+# Image task registry key. AppKey identity is by object, so the routes, the
+# cleanup hook and create_app must share this one instance.
+IMAGE_STORE_KEY: web.AppKey = web.AppKey("image_task_store", object)
 
 
 def check_auth(request: web.Request, expected_secret: Optional[str]) -> bool:
