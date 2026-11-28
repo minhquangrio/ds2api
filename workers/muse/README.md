@@ -59,6 +59,15 @@ Simplified Chinese. A plan label without a used percentage is not a successful
 read: the reply carries `quota_error` and the caller keeps its previous cache
 instead of showing invented numbers.
 
+A quota read needs only an authenticated page, never a VM assignment: muse.ai
+answers `status: "unavailable"` while a workspace is being replaced, and that
+must not mark a valid cookie as expired (`context_only` skips `/api/session`
+gating). The dock menu opens with the keyboard (focus + Enter); mouse clicks hit
+a reveal wrapper that reports intercepting pointer events. muse.ai also serves
+an error shell ("Something went wrong" / "Connection error") on a large share of
+loads, so the reader reloads until the app is healthy within a bounded budget
+(`TOTAL_BUDGET`, 50 s) and then reports `quota_error` rather than hanging.
+
 Image results are full size. Since 2026-11-19 muse.ai renders only a ~498px
 blob thumbnail in chat, so the worker opens the image viewer, takes the largest
 picture that appears (verified stable), closes the viewer, and falls back to the

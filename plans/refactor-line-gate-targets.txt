@@ -61,3 +61,4 @@ workers/muse/image_task_store.py
 workers/muse/server_image_tasks.py
 workers/muse/image_viewer.py
 workers/muse/quota.py
+workers/muse/quota_text.py

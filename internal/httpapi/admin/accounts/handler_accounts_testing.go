@@ -399,7 +399,7 @@ func (h *Handler) testMuseAccount(ctx context.Context, acc config.Account, out m
 		out["message"] = "Muse 账号缺少 cookies (hatch_sess)"
 		return
 	}
-	probeCtx, cancel := context.WithTimeout(ctx, 60*time.Second)
+	probeCtx, cancel := context.WithTimeout(ctx, 120*time.Second)
 	defer cancel()
 	// The console "test" button also reports the usage allowance; a panel that
 	// cannot be parsed is surfaced as quota_error, not as a session failure.

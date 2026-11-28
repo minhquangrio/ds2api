@@ -18,13 +18,36 @@ import json
 import logging
 import re
 import time
-import unicodedata
+
+from .browser_session import DriverFailure
+from .quota_text import parse_quota_text
 
 logger = logging.getLogger("muse_worker.quota")
 
-CLICK_TIMEOUT = float(8.0)
-DIALOG_TIMEOUT = float(12.0)
+DOCK_TIMEOUT = float(30000)
+DIALOG_TIMEOUT = float(15.0)
 POLL_SECONDS = float(0.2)
+# muse.ai intermittently renders "Something went wrong" / "Connection error"
+# instead of the app; a reload usually recovers it.
+HEALTH_ATTEMPTS = 10
+HEALTH_TIMEOUT = float(15.0)
+TOTAL_BUDGET = float(50.0)
+
+# The app rendered an error shell instead of the workspace.
+UNHEALTHY_JS = """() => {
+    const text = (document.body && document.body.innerText) || "";
+    return /Something went wrong|Connection error/i.test(text);
+}"""
+
+# The dock only exists after hydration; waiting on it avoids clicking a page
+# that is still server-rendered.
+DOCK_READY_JS = """() => {
+    const visible = e => e && e.getClientRects().length > 0 &&
+        getComputedStyle(e).visibility !== 'hidden';
+    return [...document.querySelectorAll('[data-testid="hatch-dock-more"]')].some(visible)
+        || [...document.querySelectorAll('button,[role=button]')].some(e =>
+            visible(e) && ['Settings', '設定', '设置'].includes((e.getAttribute('aria-label') || '').trim()));
+}"""
 
 # Bottom-left dock: "more" button, or a button labelled Settings in any locale.
 SETTINGS_BUTTON_JS = """() => {
@@ -69,92 +92,93 @@ CLOSE_UI_JS = """() => {
     return true;
 }"""
 
-PLAN_LABEL = re.compile(r".{1,60}?(?:\s+plan|計劃|计划|方案)", re.I)
-RESET_EN = re.compile(r"Weekly limit resets? on ([^\n]+)", re.I)
-RESET_ZH = re.compile(
-    r"(?:每(?:週|周|星期)|週|周)(?:上限|限額|限额|額度|额度)"
-    r"(?:會|会|將|将)?(?:於|于|在)\s*([^\n]+?)\s*(?:重設|重置)")
-EXTRA_TOKENS = re.compile(
-    r"^(?:(?:Additional|Extra)\s+tokens"
-    r"|(?:額外|额外|追加)(?:的)?\s*(?:符元|符記|代幣|代币|令牌|憑證|凭证|tokens))",
-    re.I)
-PERCENT_EN = re.compile(r"(\d+(?:\.\d+)?)\s*%\s*(?:used\b|已(?:使)?用)", re.I)
-PERCENT_ZH = re.compile(r"已(?:使)?用\s*(\d+(?:\.\d+)?)\s*%")
-LEFT_PARENS = re.compile(r"\(([^)]+)\)")
-NEVER_EXPIRES = re.compile(r"Never expires|永不過期|永不过期", re.I)
-USAGE_HEADINGS = ("usage", "用量", "使用量")
-STOP_HEADINGS = ("language", "语言", "語言")
+
+async def _click_dock(page) -> bool:
+    """Open the dock menu.
+
+    Two paths are tried because neither is reliable on its own: focusing the
+    trigger and pressing Enter works even when a reveal wrapper intercepts
+    pointer events, while a coordinate click is what opens it when the wrapper
+    is mid-animation. `aria-expanded` is the only honest success signal.
+    """
+    trigger = page.locator('[data-testid="hatch-dock-more"]')
+    if await trigger.count() == 0:
+        return False
+    try:
+        await trigger.first.focus(timeout=4000)
+        await page.keyboard.press("Enter")
+    except Exception as exc:  # noqa: BLE001
+        logger.debug("keyboard open failed (%s)", type(exc).__name__)
+    if await page.evaluate(SETTINGS_ITEM_JS):
+        return True
+    try:
+        box = await trigger.first.bounding_box()
+    except Exception:  # noqa: BLE001
+        box = None
+    if box:
+        await page.mouse.click(box["x"] + box["width"] / 2, box["y"] + box["height"] / 2)
+    return True
 
 
-def _is_heading(line: str, headings: tuple[str, ...]) -> bool:
-    return line.lower() in headings
+async def _menu_point(page):
+    """Centre of the Settings menu item, once the portal has rendered."""
+    return await page.evaluate(SETTINGS_ITEM_JS)
 
 
-def _percentage(line: str):
-    match = PERCENT_EN.search(line) or PERCENT_ZH.search(line)
-    if not match:
-        return None
-    value = float(match.group(1))
-    if not 0 <= value <= 100:
-        return None
-    return int(value) if value.is_integer() else value
-
-
-def parse_quota_text(raw: str) -> dict:
-    """Parse the Usage dialog text in any of the three supported locales."""
-    normalized = unicodedata.normalize("NFKC", raw or "")
-    lines = [line.strip() for line in normalized.splitlines() if line.strip()]
-    # Skip account/profile text that appears before the Usage section.
-    start = next((i + 1 for i, line in enumerate(lines) if _is_heading(line, USAGE_HEADINGS)), 0)
-    lines = lines[start:]
-    stop = next((i for i, line in enumerate(lines) if _is_heading(line, STOP_HEADINGS)), len(lines))
-    lines = lines[:stop]
-
-    result: dict = {"raw": "\n".join(lines[:40])}
-    for line in lines:
-        if PLAN_LABEL.fullmatch(line):
-            result["plan"] = line
-            break
-
-    text = "\n".join(lines)
-    reset = RESET_EN.search(text) or RESET_ZH.search(text)
-    if reset:
-        result["weekly_reset"] = reset.group(1).strip()
-
-    extra_at = next((i for i, line in enumerate(lines) if EXTRA_TOKENS.match(line)), len(lines))
-    for line in lines[:extra_at]:
-        value = _percentage(line)
-        if value is not None:
-            result["weekly_used_pct"] = value
-            break
-    for line in lines[extra_at:]:
-        value = _percentage(line)
-        if value is not None:
-            result["extra_used_pct"] = value
-            left = LEFT_PARENS.search(line)
-            if left:
-                result["extra_left"] = left.group(1).strip()
-            break
-    if NEVER_EXPIRES.search(text):
-        result["extra_expires"] = "never"
-
-    # A plan label alone is not a successful read; the caller keeps its cache.
-    result["found"] = "weekly_used_pct" in result
-    return result
-
-
-async def _click_when_found(page, script: str, error: str, timeout: float = CLICK_TIMEOUT) -> None:
-    deadline = time.monotonic() + timeout
-    while True:
-        point = await page.evaluate(script)
-        if isinstance(point, str):
-            point = json.loads(point) if point else None
-        if point:
-            await page.mouse.click(point["x"], point["y"])
+async def _open_settings_item(page, point) -> None:
+    """Click the Settings menu item, preferring the real element over a point."""
+    item = page.locator('[role=menuitem]').filter(has_text=re.compile(r"^(Settings|設定|设置)$"))
+    if await item.count() > 0:
+        try:
+            await item.first.click(timeout=5000)
             return
+        except Exception as exc:  # noqa: BLE001
+            logger.debug("menu item click failed (%s); using coordinates", type(exc).__name__)
+    await page.mouse.click(point["x"], point["y"])
+
+
+async def wait_for_app(page, deadline: float) -> None:
+    """Reload until the Muse app shell is healthy, or give up.
+
+    An error shell has no dock, so clicking it can only time out; reloading is
+    the only recovery. The budget is bounded because a hard upstream outage
+    must surface as quota_error instead of hanging the request.
+    """
+    last_error = "Muse app did not become ready"
+    for _ in range(HEALTH_ATTEMPTS):
         if time.monotonic() >= deadline:
-            raise TimeoutError(error)
-        await asyncio.sleep(0.15)
+            break
+        try:
+            await page.goto("https://muse.ai/", wait_until="domcontentloaded", timeout=45000)
+        except Exception as exc:  # noqa: BLE001
+            last_error = f"Muse app did not load ({type(exc).__name__})"
+            logger.warning("loading muse.ai failed (%s)", type(exc).__name__)
+            await asyncio.sleep(1.0)
+            continue
+        if "login" in (page.url or "").lower():
+            raise DriverFailure("Muse session redirected to login", "session_expired", 401)
+        try:
+            remaining = max(1.0, (deadline - time.monotonic()) * 1000)
+            await page.wait_for_function(DOCK_READY_JS, timeout=min(HEALTH_TIMEOUT * 1000, remaining))
+        except Exception:  # noqa: BLE001
+            last_error = "Muse app did not become ready"
+            await asyncio.sleep(0.5)
+            continue
+        if not await page.evaluate(UNHEALTHY_JS):
+            return
+        logger.warning("muse.ai rendered an error shell; reloading")
+        await asyncio.sleep(0.5)
+    raise TimeoutError(last_error)
+
+
+async def _app_healthy(page) -> bool:
+    """True when the workspace shell is rendered and has not crashed."""
+    try:
+        if await page.evaluate(UNHEALTHY_JS):
+            return False
+        return bool(await page.evaluate(SETTINGS_BUTTON_JS))
+    except Exception:  # noqa: BLE001
+        return False
 
 
 async def dismiss_ui(page) -> None:
@@ -168,18 +192,56 @@ async def dismiss_ui(page) -> None:
         await asyncio.sleep(0.1)
 
 
-async def read_quota(page) -> dict:
-    """Open Settings → Usage and parse it. Raises TimeoutError when unreadable."""
+async def read_quota(page, budget: float = TOTAL_BUDGET) -> dict:
+    """Open Settings → Usage and parse it. Raises TimeoutError when unreadable.
+
+    Every failure mode seen upstream is retried: an error shell instead of the
+    app, a dock that disappears mid-click, and a Settings click that crashes the
+    page ("Something went wrong"). The whole call is bounded by ``budget`` so an
+    upstream outage surfaces as ``quota_error`` instead of hanging the admin
+    request.
+    """
+    deadline = time.monotonic() + budget
+    last_error = "Muse Settings entry was not found"
+    need_reload = True
     try:
-        await _click_when_found(page, SETTINGS_BUTTON_JS, "Muse Settings entry was not found")
-        await _click_when_found(page, SETTINGS_ITEM_JS, "Muse Settings menu item was not found")
-        deadline = time.monotonic() + DIALOG_TIMEOUT
-        while True:
-            parsed = parse_quota_text(await page.evaluate(DIALOG_TEXT_JS) or "")
-            if parsed["found"]:
-                return parsed
-            if time.monotonic() >= deadline:
-                raise TimeoutError("usage panel did not show a used percentage")
-            await asyncio.sleep(POLL_SECONDS)
+        while time.monotonic() < deadline:
+            if need_reload:
+                try:
+                    await wait_for_app(page, deadline)
+                except TimeoutError as exc:
+                    last_error = str(exc)
+                    break
+                need_reload = False
+            if not await _click_dock(page):
+                last_error = "Muse Settings entry was not found"
+                need_reload = True
+                continue
+            # The menu renders in a portal; give Radix a few frames to mount.
+            point = None
+            for _ in range(10):
+                await asyncio.sleep(0.2)
+                point = await _menu_point(page)
+                if point:
+                    break
+            if not point:
+                # A crashed page loses the dock as well, so reload next round.
+                last_error = "Muse Settings menu item was not found"
+                need_reload = not await _app_healthy(page)
+                await dismiss_ui(page)
+                await asyncio.sleep(0.4)
+                continue
+            await _open_settings_item(page, point)
+            panel_deadline = min(deadline, time.monotonic() + DIALOG_TIMEOUT)
+            while time.monotonic() < panel_deadline:
+                parsed = parse_quota_text(await page.evaluate(DIALOG_TEXT_JS) or "")
+                if parsed["found"]:
+                    return parsed
+                await asyncio.sleep(POLL_SECONDS)
+            last_error = "usage panel did not show a used percentage"
+            need_reload = not await _app_healthy(page)
+            await dismiss_ui(page)
+            await asyncio.sleep(0.4)
+        raise TimeoutError(last_error)
     finally:
         await dismiss_ui(page)

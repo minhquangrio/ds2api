@@ -111,7 +111,13 @@ class BrowserSessions:
                 logger.warning("Browser cleanup failed (%s)", type(exc).__name__)
 
     @staticmethod
-    async def _session_state(context) -> dict:
+    async def _session_payload(context) -> dict:
+        """Raw /api/session payload. Raises only when the cookie itself failed.
+
+        `status` can legitimately be `unavailable` while a workspace is being
+        replaced; callers that need a VM treat that as a failure, while a
+        read-only quota probe can still use the authenticated page.
+        """
         response = await context.request.get("https://muse.ai/api/session", timeout=15000, max_redirects=0)
         if response.status == 401:
             raise DriverFailure("Muse session expired or rejected", "session_expired", 401)
@@ -120,9 +126,31 @@ class BrowserSessions:
         if response.status != 200:
             raise DriverFailure(f"Muse session check returned HTTP {response.status}")
         state = await response.json()
-        if not isinstance(state, dict) or state.get("status") != "assigned":
+        return state if isinstance(state, dict) else {}
+
+    @classmethod
+    async def _session_state(cls, context) -> dict:
+        state = await cls._session_payload(context)
+        if state.get("status") != "assigned":
             raise DriverFailure("Muse session assignment was not confirmed", "session_unavailable", 503)
         return state
+
+    @asynccontextmanager
+    async def context_only(self, account: AccountInfo):
+        """Cookies and proxy without requiring a VM assignment.
+
+        Read-only work (the Settings → Usage panel) does not need a workspace,
+        so it must not fail just because /api/session is between assignments.
+        """
+        cookies = parse_cookies(account.cookies)
+        options = proxy_options(account.proxy)
+        await self._ensure_browser()
+        context = await self._browser.new_context(bypass_csp=True, **options)
+        try:
+            await context.add_cookies(cookies)
+            yield context
+        finally:
+            await self._close_resource(context)
 
     @asynccontextmanager
     async def session(self, account: AccountInfo, wake: bool = False):

@@ -74,7 +74,7 @@ func (h *Handler) writeMuseQuota(w http.ResponseWriter, r *http.Request, acc con
 		writeJSON(w, http.StatusBadRequest, map[string]any{"detail": "Muse 账号未配置 cookies (hatch_sess)"})
 		return
 	}
-	ctx, cancel := context.WithTimeout(r.Context(), 60*time.Second)
+	ctx, cancel := context.WithTimeout(r.Context(), 120*time.Second)
 	defer cancel()
 	probe, err := muse.ProbeAccount(ctx, acc, h.Store, true)
 	if err != nil {

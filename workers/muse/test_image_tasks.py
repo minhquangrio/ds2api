@@ -259,7 +259,7 @@ async def test_fetch_full_image_returns_bytes_and_dimensions() -> None:
 
 
 def test_quota_parser_reads_the_english_panel() -> None:
-    from .quota import parse_quota_text
+    from .quota_text import parse_quota_text
 
     parsed = parse_quota_text("""Account
 someone@example.com
@@ -283,7 +283,7 @@ English
 
 
 def test_quota_parser_reads_the_localized_panel() -> None:
-    from .quota import parse_quota_text
+    from .quota_text import parse_quota_text
 
     traditional = parse_quota_text("""帳號
 usage
@@ -313,7 +313,7 @@ Free plan
 
 
 def test_quota_parser_never_invents_a_percentage() -> None:
-    from .quota import parse_quota_text
+    from .quota_text import parse_quota_text
 
     # A plan label alone is not a successful read: the caller keeps its cache.
     parsed = parse_quota_text("Usage\nFree plan\nAdditional tokens\nNever expires\n")
@@ -335,3 +335,51 @@ def test_probe_quota_flag_reads_the_usage_fixture() -> None:
     assert "weekly_used_pct" not in (plain["quota"] or {})
     assert with_quota["quota"]["weekly_used_pct"] == 1
     assert with_quota["quota"]["plan"] == "Free plan"
+
+
+def test_quota_probe_does_not_require_a_vm(monkeypatch) -> None:
+    """A workspace being replaced must not turn a valid cookie into 'expired'.
+
+    muse.ai answers `status: "unavailable"` while a VM is reassigned; a quota
+    read only needs an authenticated page, so it must still succeed.
+    """
+    from contextlib import asynccontextmanager
+
+    from . import driver_engine as engine
+    from .driver_engine import EngineMuseDriver
+    from .protocol import AccountInfo
+
+    class FakeResponse:
+        status = 200
+
+        async def json(self):
+            return {"status": "unavailable", "vm_resolution_issue": {"kind": "retryable"}}
+
+    class FakeContext:
+        async def new_page(self):
+            return FakePage()
+
+    class FakePage:
+        url = "https://muse.ai/"
+
+    @asynccontextmanager
+    async def fake_context_only(self, account):
+        yield FakeContext()
+
+    async def fake_payload(context):
+        return await FakeResponse().json()
+
+    async def fake_read_quota(page):
+        return {"plan": "Free plan", "weekly_used_pct": 49, "found": True}
+
+    monkeypatch.setattr(engine.BrowserSessions, "context_only", fake_context_only)
+    monkeypatch.setattr(engine.BrowserSessions, "_session_payload", staticmethod(fake_payload))
+    monkeypatch.setattr(engine, "read_quota", fake_read_quota)
+
+    driver = EngineMuseDriver()
+    result = asyncio.run(driver._probe_with_quota(AccountInfo("acc", "hatch_sess=ok")))
+
+    # The cookie is valid, so the probe succeeds even though no VM is assigned.
+    assert result.status == "ok"
+    assert result.quota["weekly_used_pct"] == 49
+    assert result.quota["session_status"] == "unavailable"

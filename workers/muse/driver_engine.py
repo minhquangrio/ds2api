@@ -162,32 +162,47 @@ class EngineMuseDriver(BrowserSessions, MuseDriver):
     async def probe_account(self, account: AccountInfo, check_quota: bool = False) -> ProbeResult:
         """Validate the session, and optionally read the real usage allowance.
 
-        Session validity and quota readability are independent results: an
-        expired cookie fails the probe, while a session that works but whose
-        Settings panel cannot be parsed still reports `ok` with quota_error.
+        Session validity, workspace availability and quota readability are
+        independent results. A quota read only needs an authenticated page, so
+        it does not wait for a VM: muse.ai answers `status: "unavailable"` while
+        a workspace is being replaced, and that must not mark a valid cookie as
+        expired.
         """
         async with self.account_lock(account):
             try:
-                async with async_timeout(30):
-                    async with self.session(account) as (context, state):
-                        quota = {"session_status": state["status"], "vm_state": state.get("vm_state")}
-                        if not check_quota:
-                            return ProbeResult("ok", account.account_id, quota=quota)
-                        page = await context.new_page()
-                        try:
-                            usage = await read_quota(page)
-                        except TimeoutError as exc:
-                            quota["quota_error"] = str(exc)
-                        except Exception as exc:  # noqa: BLE001
-                            logger.warning("Muse quota read failed (%s)", type(exc).__name__)
-                            quota["quota_error"] = "usage panel could not be read"
-                        else:
-                            quota.update(usage)
-                            quota["checked_at"] = int(time.time())
-                        return ProbeResult("ok", account.account_id, quota=quota)
+                async with async_timeout(85):
+                    if check_quota:
+                        return await self._probe_with_quota(account)
+                    async with self.session(account) as (_, state):
+                        return ProbeResult("ok", account.account_id, quota={
+                            "session_status": state["status"], "vm_state": state.get("vm_state")})
             except DriverFailure as exc:
                 status = "expired" if exc.status == 401 else "error"
                 return ProbeResult(status, account.account_id, error=str(exc))
             except Exception as exc:
                 logger.warning("Muse session probe failed (%s)", type(exc).__name__)
                 return ProbeResult("error", account.account_id, error="Muse session probe failed")
+
+    async def _probe_with_quota(self, account: AccountInfo) -> ProbeResult:
+        """Read Settings → Usage from an authenticated page, without a VM."""
+        async with self.context_only(account) as context:
+            state = await self._session_payload(context)
+            quota: dict = {"session_status": state.get("status") or "unknown"}
+            if state.get("vm_state"):
+                quota["vm_state"] = state["vm_state"]
+            page = await context.new_page()
+            try:
+                # read_quota loads muse.ai itself and reloads past the app's
+                # intermittent error shell; navigating here would only race it.
+                usage = await read_quota(page)
+            except TimeoutError as exc:
+                quota["quota_error"] = str(exc)
+            except DriverFailure:
+                raise
+            except Exception as exc:  # noqa: BLE001
+                logger.warning("Muse quota read failed (%s)", type(exc).__name__)
+                quota["quota_error"] = "usage panel could not be read"
+            else:
+                quota.update(usage)
+                quota["checked_at"] = int(time.time())
+            return ProbeResult("ok", account.account_id, quota=quota)
