@@ -10,6 +10,7 @@ import AddAccountModal from './AddAccountModal'
 import EditAccountModal from './EditAccountModal'
 import ElasticPoolModal from './ElasticPoolModal'
 import GeminiQuotaModal from './GeminiQuotaModal'
+import MuseQuotaModal from './MuseQuotaModal'
 import GeminiPoolQuotaCard from './GeminiPoolQuotaCard'
 import CodexLoginModal from './CodexLoginModal'
 
@@ -241,13 +242,23 @@ export default function AccountManagerContainer({ config, onRefresh, onMessage, 
             />
 
             {Boolean(quotaAccount) && (
-                <GeminiQuotaModal
-                    show={Boolean(quotaAccount)}
-                    account={quotaAccount}
-                    apiFetch={apiFetch}
-                    t={t}
-                    onClose={() => setQuotaAccount(null)}
-                />
+                quotaAccount.provider === 'muse' ? (
+                    <MuseQuotaModal
+                        show
+                        account={quotaAccount}
+                        apiFetch={apiFetch}
+                        t={t}
+                        onClose={() => setQuotaAccount(null)}
+                    />
+                ) : (
+                    <GeminiQuotaModal
+                        show
+                        account={quotaAccount}
+                        apiFetch={apiFetch}
+                        t={t}
+                        onClose={() => setQuotaAccount(null)}
+                    />
+                )
             )}
 
             <CodexLoginModal

@@ -714,6 +714,7 @@ expert（pro）模型本身不会收到任何 `ref_file_ids` 或 inline 文件�
    - 归属与持久化：worker 是任务与媒体的唯一所有者（`MUSE_MEDIA_DIR` 下的 `jobs/*.json` 与 `blobs/`，原子写、TTL 清理）。worker 重启后仍在跑的任务标记为 `interrupted` 而不是悄悄重跑。网关侧的图片 `media_id` 归属表是进程内 TTL（默认 30 分钟），多实例部署请使用 `b64_json`。
    - 参数落地：muse.ai 的输入框只接受文本，没有 size / aspect ratio / 时长参数。`size`、`aspect_ratio`、`seconds` 由 `internal/mediacompat` 的 `PromptForUpstream()` 组装成构图与时长指令，与调用方原文一起发送；不这样做就等于静默丢弃调用方参数。
    - 异步图片任务（muse2api 对齐）：`POST /v1/images/tasks`（`/edits`）与 `async=true` 都走 `internal/muse/image_task_client.go`，worker 在 `image_jobs/` 持久化任务，`GET /v1/images/tasks[/{id}]` 轮询。`Idempotency-Key` 同 key 同请求复用一个任务、同 key 不同请求 409；队列上限 `MUSE_IMAGE_QUEUE_MAX`（默认 8）满则 429 `queue_full`；worker 重启把进行中的任务标记为 `interrupted`。图片任务不参与文本空输出重试，也不做提交后的账号轮换。
+   - 额度：Muse 无 usage API，`workers/muse/quota.py` 打开 Settings → Usage 读取套餐、周用量百分比、重置日期与附加 token 余额/有效期（英/繁/简三语解析）。只有百分比读数才算成功；只读到套餐名时返回 `quota_error`，管理端保留旧缓存，绝不编造额度。`POST /v1/account/probe` 需带 `{"quota": true}` 才执行这次面板读取，普通存活探测不付这个代价。
    - 原图：自 2026-11-19 起 muse.ai 聊天气泡只画约 498px 缩略图。`workers/muse/image_viewer.py` 点开查看器、取稳定出现的更大图片并关闭；失败回退缩略图并写日志，绝不当作生成失败。
 
 6. **Vercel / Node 路径直通 (PoW Bypass)**：

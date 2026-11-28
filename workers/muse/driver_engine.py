@@ -27,6 +27,7 @@ from .media_protocol import (
     VideoRequest,
     VideoTask,
 )
+from .quota import read_quota
 from .protocol import (
     AccountInfo,
     ChatCompletedEvent,
@@ -158,13 +159,32 @@ class EngineMuseDriver(BrowserSessions, MuseDriver):
         async for update in run_video_job(self, request, task, self.blobs()):
             yield update
 
-    async def probe_account(self, account: AccountInfo) -> ProbeResult:
+    async def probe_account(self, account: AccountInfo, check_quota: bool = False) -> ProbeResult:
+        """Validate the session, and optionally read the real usage allowance.
+
+        Session validity and quota readability are independent results: an
+        expired cookie fails the probe, while a session that works but whose
+        Settings panel cannot be parsed still reports `ok` with quota_error.
+        """
         async with self.account_lock(account):
             try:
                 async with async_timeout(30):
-                    async with self.session(account) as (_, state):
-                        return ProbeResult("ok", account.account_id, quota={
-                            "session_status": state["status"], "vm_state": state.get("vm_state")})
+                    async with self.session(account) as (context, state):
+                        quota = {"session_status": state["status"], "vm_state": state.get("vm_state")}
+                        if not check_quota:
+                            return ProbeResult("ok", account.account_id, quota=quota)
+                        page = await context.new_page()
+                        try:
+                            usage = await read_quota(page)
+                        except TimeoutError as exc:
+                            quota["quota_error"] = str(exc)
+                        except Exception as exc:  # noqa: BLE001
+                            logger.warning("Muse quota read failed (%s)", type(exc).__name__)
+                            quota["quota_error"] = "usage panel could not be read"
+                        else:
+                            quota.update(usage)
+                            quota["checked_at"] = int(time.time())
+                        return ProbeResult("ok", account.account_id, quota=quota)
             except DriverFailure as exc:
                 status = "expired" if exc.status == 401 else "error"
                 return ProbeResult(status, account.account_id, error=str(exc))

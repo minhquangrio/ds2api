@@ -1055,7 +1055,7 @@ Updates the `name` / `remark` of the specified account. The path `identifier` ca
 
 ### `GET /admin/accounts/{identifier}/quota`
 
-Queries compute usage (5-hour and weekly windows) and per-model quotas for a Gemini account.
+Queries one account usage. Gemini returns 5-hour and weekly windows plus per-model quotas; Muse returns the plan, weekly usage and extra-token balance from the muse.ai Settings to Usage panel (`provider: "muse"`).
 
 **Permissions**: Admin
 
@@ -1064,6 +1064,30 @@ Queries compute usage (5-hour and weekly windows) and per-model quotas for a Gem
 | Parameter | Type | Description |
 | --- | --- | --- |
 | `refresh` | boolean | Whether to force-refresh (bypassing the 45s server cache). Pass `true` to query upstream immediately. |
+
+A Muse account answers with a different shape (muse.ai publishes no 5-hour window or per-model quotas):
+
+```json
+{
+  "identifier": "Muse 1",
+  "provider": "muse",
+  "status": "ok",
+  "plan": "Free plan",
+  "weekly_reset": "Sep 30",
+  "weekly_used_pct": 1,
+  "extra_left": "2B tokens left",
+  "extra_used_pct": 0,
+  "extra_expires": "never",
+  "found": true,
+  "checked_at": 1795847415,
+  "session_status": "assigned",
+  "vm_state": "RUNNING"
+}
+```
+
+- `weekly_used_pct` / `extra_used_pct` are the percentages upstream printed. `found=false` with `quota_error` means the panel only showed a plan label; the console keeps its previous reading instead of inventing a value.
+- An expired cookie answers `401` with `status: "expired"`. Each query opens a fresh browser context to read the panel, so it takes seconds.
+
 
 **Example Response**:
 

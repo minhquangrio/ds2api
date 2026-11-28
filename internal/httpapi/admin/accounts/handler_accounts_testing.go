@@ -399,21 +399,24 @@ func (h *Handler) testMuseAccount(ctx context.Context, acc config.Account, out m
 		out["message"] = "Muse 账号缺少 cookies (hatch_sess)"
 		return
 	}
-	probeCtx, cancel := context.WithTimeout(ctx, 45*time.Second)
+	probeCtx, cancel := context.WithTimeout(ctx, 60*time.Second)
 	defer cancel()
-	probe, err := muse.ProbeAccount(probeCtx, acc, h.Store)
+	// The console "test" button also reports the usage allowance; a panel that
+	// cannot be parsed is surfaced as quota_error, not as a session failure.
+	probe, err := muse.ProbeAccount(probeCtx, acc, h.Store, true)
 	if err != nil {
 		out["message"] = "Muse worker 会话检测失败: " + err.Error()
 		return
 	}
 	out["model"] = "muse"
+	quota := muse.QuotaSummary(probe)
 	if probe.Quota != nil {
-		out["muse_quota"] = probe.Quota
+		out["muse_quota"] = quota
 	}
 	switch probe.Status {
 	case "ok":
 		out["success"] = true
-		out["message"] = "Muse 会话有效"
+		out["message"] = museQuotaMessage(quota)
 	case "expired":
 		out["message"] = "Muse 会话已失效，请重新导入 cookie"
 	default:
@@ -423,6 +426,34 @@ func (h *Handler) testMuseAccount(ctx context.Context, acc config.Account, out m
 		}
 		out["message"] = "Muse 会话检测失败: " + detail
 	}
+}
+
+// museQuotaMessage renders the usage panel the worker just read, so the account
+// row answers "how much is left" without opening a second dialog.
+func museQuotaMessage(quota map[string]any) string {
+	const base = "Muse 会话有效"
+	plan, _ := quota["plan"].(string)
+	used, hasUsed := quota["weekly_used_pct"]
+	parts := make([]string, 0, 4)
+	if plan != "" {
+		parts = append(parts, plan)
+	}
+	if hasUsed {
+		parts = append(parts, fmt.Sprintf("本周已用 %v%%", used))
+	}
+	if reset, _ := quota["weekly_reset"].(string); reset != "" {
+		parts = append(parts, "重置 "+reset)
+	}
+	if left, _ := quota["extra_left"].(string); left != "" {
+		parts = append(parts, "附加 "+left)
+	}
+	if detail, _ := quota["quota_error"].(string); detail != "" {
+		parts = append(parts, "额度读取失败: "+detail)
+	}
+	if len(parts) == 0 {
+		return base
+	}
+	return base + "（" + strings.Join(parts, "，") + "）"
 }
 
 func formatMuteUntil(muteUntil float64) string {

@@ -200,7 +200,11 @@ def create_app(
             )
 
         cur_driver: MuseDriver = request.app[DRIVER_KEY]
-        result = await cur_driver.probe_account(account)
+        # `quota: true` opens Settings → Usage; without it only the session is
+        # checked, so a routine liveness probe never costs a panel read.
+        payload = body if isinstance(body, dict) else {}
+        check_quota = bool(payload.get("quota") or payload.get("check_quota"))
+        result = await cur_driver.probe_account(account, check_quota=check_quota)
         return web.json_response(result.to_dict())
 
     app.router.add_get("/health", handle_health)

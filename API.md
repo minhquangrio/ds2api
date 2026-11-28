@@ -1062,7 +1062,7 @@ data: {"type":"message_stop"}
 
 ### `GET /admin/accounts/{identifier}/quota`
 
-查询指定 Gemini 账号的计算用量（5小时/周度窗口）及分模型配额。
+查询指定账号的用量。Gemini 返回 5 小时 / 周度窗口与分模型配额；Muse 返回 muse.ai Settings → Usage 面板的套餐、周用量与附加 token 余额（`provider: "muse"`）。
 
 **权限**：Admin
 
@@ -1071,6 +1071,30 @@ data: {"type":"message_stop"}
 | 参数 | 类型 | 说明 |
 | --- | --- | --- |
 | `refresh` | boolean | 是否强制刷新（跳过 45 秒服务端缓存）。传 `true` 触发即时向上游查询。 |
+
+Muse 账号的响应结构不同（muse.ai 不提供 5 小时窗口与分模型配额）：
+
+```json
+{
+  "identifier": "Muse 1",
+  "provider": "muse",
+  "status": "ok",
+  "plan": "Free plan",
+  "weekly_reset": "Sep 30",
+  "weekly_used_pct": 1,
+  "extra_left": "2B tokens left",
+  "extra_used_pct": 0,
+  "extra_expires": "never",
+  "found": true,
+  "checked_at": 1795847415,
+  "session_status": "assigned",
+  "vm_state": "RUNNING"
+}
+```
+
+- `weekly_used_pct` / `extra_used_pct` 是上游面板的百分比原值；`found=false` 且带 `quota_error` 表示面板没读到用量（只读到套餐名），此时管理端保留上一次结果而不是显示编造值。
+- cookie 失效返回 `401` 与 `status: "expired"`；`provider: "muse"` 的账号每次查询都会新开浏览器上下文读面板，耗时数秒。
+
 
 **响应示例**：
 

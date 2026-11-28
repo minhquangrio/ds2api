@@ -45,13 +45,19 @@ model aliases are resolved by Go before any DeepSeek account/PoW preparation.
 | `GET /v1/videos/{id}` / `GET /v1/videos` | poll one / list this caller's jobs | task JSON; a foreign `caller_id` is 404 |
 | `GET /v1/videos/{id}/content` | finished bytes | video bytes with `Content-Disposition` |
 | `GET /v1/media/{media_id}` | stored image bytes for `response_format=url` | image bytes (gateway enforces caller ownership) |
-| `POST /v1/account/probe` | session validity | JSON, quota only from `/api/session` |
+| `POST /v1/account/probe` | session validity | JSON; `{"quota": true}` also reads Settings → Usage |
 
 Media requests carry `caller_id`; the worker keeps the job record and the blob,
 so polling survives restarts and one caller cannot read another's task. Async
 image tasks are persisted under `image_jobs/` with the same rule as video: a job
 that was still running at restart becomes `interrupted` (`job_interrupted`) and
 is never silently re-run.
+
+`quota: true` opens Settings → Usage and parses the plan, weekly used percentage,
+reset date, extra-token balance and expiry in English, Traditional Chinese and
+Simplified Chinese. A plan label without a used percentage is not a successful
+read: the reply carries `quota_error` and the caller keeps its previous cache
+instead of showing invented numbers.
 
 Image results are full size. Since 2026-11-19 muse.ai renders only a ~498px
 blob thumbnail in chat, so the worker opens the image viewer, takes the largest

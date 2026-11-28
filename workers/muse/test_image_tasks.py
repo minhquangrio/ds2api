@@ -252,3 +252,86 @@ async def test_fetch_full_image_returns_bytes_and_dimensions() -> None:
     assert result is not None
     data, mime, width, height = result
     assert data == PNG and mime == "image/png" and (width, height) == (1344, 1792)
+
+
+# --------------------------------------------------------------------------
+# Quota panel parsing
+
+
+def test_quota_parser_reads_the_english_panel() -> None:
+    from .quota import parse_quota_text
+
+    parsed = parse_quota_text("""Account
+someone@example.com
+Usage
+Free plan
+Weekly limit resets on Sep 30
+1% used
+Additional tokens
+Never expires
+0% used (2B tokens left)
+Language
+English
+""")
+    assert parsed["plan"] == "Free plan"
+    assert parsed["weekly_reset"] == "Sep 30"
+    assert parsed["weekly_used_pct"] == 1
+    assert parsed["extra_used_pct"] == 0
+    assert parsed["extra_left"] == "2B tokens left"
+    assert parsed["extra_expires"] == "never"
+    assert parsed["found"] is True
+
+
+def test_quota_parser_reads_the_localized_panel() -> None:
+    from .quota import parse_quota_text
+
+    traditional = parse_quota_text("""帳號
+usage
+Free plan
+每週上限將於 Sep 30 重設
+已使用 1%
+額外 tokens
+永不過期
+已使用 0% (2B tokens left)
+語言
+""")
+    assert traditional["weekly_used_pct"] == 1
+    assert traditional["extra_left"] == "2B tokens left"
+
+    simplified = parse_quota_text("""用量
+Free plan
+每周上限将于 Sep 30 重置
+已使用 12%
+额外 tokens
+永不过期
+已使用 3% (500M tokens left)
+语言
+""")
+    assert simplified["weekly_used_pct"] == 12
+    assert simplified["extra_used_pct"] == 3
+    assert simplified["extra_left"] == "500M tokens left"
+
+
+def test_quota_parser_never_invents_a_percentage() -> None:
+    from .quota import parse_quota_text
+
+    # A plan label alone is not a successful read: the caller keeps its cache.
+    parsed = parse_quota_text("Usage\nFree plan\nAdditional tokens\nNever expires\n")
+    assert parsed["plan"] == "Free plan"
+    assert parsed["found"] is False
+    assert "weekly_used_pct" not in parsed
+
+
+def test_probe_quota_flag_reads_the_usage_fixture() -> None:
+    driver = MockMuseDriver(chunk_delay=0)
+
+    async def run() -> tuple[dict, dict]:
+        account = AccountInfo("acc", "hatch_sess=ok")
+        plain = await driver.probe_account(account)
+        with_quota = await driver.probe_account(account, check_quota=True)
+        return plain.to_dict(), with_quota.to_dict()
+
+    plain, with_quota = asyncio.run(run())
+    assert "weekly_used_pct" not in (plain["quota"] or {})
+    assert with_quota["quota"]["weekly_used_pct"] == 1
+    assert with_quota["quota"]["plan"] == "Free plan"

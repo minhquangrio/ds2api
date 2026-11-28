@@ -361,16 +361,19 @@ export default function AccountItemRow({
                     <span className="hidden sm:inline">{testing[id] ? t('actions.testing') : t('accountManager.refreshSession')}</span>
                 </button>
 
-                {/* Quota Button (Gemini only) */}
-                {isGemini && (
+                {/* Quota Button: Gemini reads its own quota API, Muse reads the
+                    worker's Settings → Usage panel. */}
+                {(isGemini || isMuse) && (
                     <button
                         type="button"
                         onClick={() => onViewQuota && onViewQuota(acc)}
                         className="flex items-center gap-1 px-2 py-1 text-xs font-medium border border-purple-500/30 bg-purple-500/10 text-purple-300 hover:bg-purple-500/20 rounded-lg transition-colors shadow-xs"
-                        title={t('accountManager.quota.button')}
+                        title={isMuse ? t('accountManager.quota.museButton') : t('accountManager.quota.button')}
                     >
                         <Gauge className="w-3 h-3 text-purple-400" />
-                        <span className="hidden sm:inline">{t('accountManager.quota.button')}</span>
+                        <span className="hidden sm:inline">
+                            {isMuse ? t('accountManager.quota.museButton') : t('accountManager.quota.button')}
+                        </span>
                     </button>
                 )}
 

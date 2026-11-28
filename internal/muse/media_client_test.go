@@ -518,3 +518,26 @@ func TestWorkerConflictAndQueueFullKeepTheirStatus(t *testing.T) {
 		})
 	}
 }
+
+func TestQuotaSummaryProjectsOnlyReportedFields(t *testing.T) {
+	probe := ProbeResult{
+		Status: "ok",
+		Quota: map[string]any{
+			"plan": "Free plan", "weekly_used_pct": 1, "weekly_reset": "Sep 30",
+			"extra_left": "2B tokens left", "session_status": "assigned",
+			"raw": "unparsed panel text",
+		},
+	}
+	summary := QuotaSummary(probe)
+	if summary["plan"] != "Free plan" || summary["weekly_used_pct"] != 1 {
+		t.Fatalf("summary=%+v", summary)
+	}
+	if _, leaked := summary["raw"]; leaked {
+		t.Fatal("raw panel text must not reach the admin API")
+	}
+
+	empty := QuotaSummary(ProbeResult{Status: "expired", Error: "session expired"})
+	if empty["status"] != "expired" || empty["error"] != "session expired" {
+		t.Fatalf("expired summary=%+v", empty)
+	}
+}

@@ -65,27 +65,32 @@ func (h *Handler) getAccountQuota(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, quotaSummary)
 }
 
-// writeMuseQuota reports the session state the worker actually observed. Muse
-// publishes no token allowance, so this never fabricates numbers.
+// writeMuseQuota reports the real usage panel read by the worker. Muse has no
+// usage API, so the numbers come from Settings → Usage and are reported as
+// upstream printed them; an unreadable panel is an explicit quota_error, never
+// a fabricated allowance.
 func (h *Handler) writeMuseQuota(w http.ResponseWriter, r *http.Request, acc config.Account) {
 	if strings.TrimSpace(acc.Cookies) == "" {
 		writeJSON(w, http.StatusBadRequest, map[string]any{"detail": "Muse 账号未配置 cookies (hatch_sess)"})
 		return
 	}
-	ctx, cancel := context.WithTimeout(r.Context(), 45*time.Second)
+	ctx, cancel := context.WithTimeout(r.Context(), 60*time.Second)
 	defer cancel()
-	probe, err := muse.ProbeAccount(ctx, acc, h.Store)
+	probe, err := muse.ProbeAccount(ctx, acc, h.Store, true)
 	if err != nil {
-		writeJSON(w, http.StatusBadGateway, map[string]any{"detail": fmt.Sprintf("Muse 会话检测失败: %v", err)})
+		writeJSON(w, http.StatusBadGateway, map[string]any{"detail": fmt.Sprintf("Muse 额度查询失败: %v", err)})
 		return
 	}
-	writeJSON(w, http.StatusOK, map[string]any{
-		"identifier": acc.Identifier(),
-		"provider":   "muse",
-		"status":     probe.Status,
-		"quota":      probe.Quota,
-		"error":      probe.Error,
-	})
+	if probe.Status == "expired" {
+		writeJSON(w, http.StatusUnauthorized, map[string]any{
+			"detail": "Muse 会话已失效，请重新导入 cookie", "identifier": acc.Identifier(),
+			"provider": "muse", "status": probe.Status,
+		})
+		return
+	}
+	body := muse.QuotaSummary(probe)
+	body["identifier"] = acc.Identifier()
+	writeJSON(w, http.StatusOK, body)
 }
 
 func (h *Handler) getAllGeminiQuotas(w http.ResponseWriter, r *http.Request) {

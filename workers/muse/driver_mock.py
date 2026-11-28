@@ -258,7 +258,7 @@ class MockMuseDriver(MuseDriver):
             task.progress = 100
             yield task
 
-    async def probe_account(self, account: AccountInfo) -> ProbeResult:
+    async def probe_account(self, account: AccountInfo, check_quota: bool = False) -> ProbeResult:
         if not account.cookies:
             return ProbeResult(
                 status="error",
@@ -271,8 +271,12 @@ class MockMuseDriver(MuseDriver):
                 account_id=account.account_id,
                 error="session expired",
             )
-        return ProbeResult(
-            status="ok",
-            account_id=account.account_id,
-            quota={"credits": 100, "status": "active"},
-        )
+        quota = {"credits": 100, "status": "active"}
+        if check_quota:
+            # Deterministic fixture matching the real Usage panel fields.
+            quota.update({
+                "plan": "Free plan", "weekly_used_pct": 1,
+                "weekly_reset": "Sep 30", "extra_left": "2B tokens left",
+                "extra_used_pct": 0, "extra_expires": "never", "found": True,
+            })
+        return ProbeResult(status="ok", account_id=account.account_id, quota=quota)

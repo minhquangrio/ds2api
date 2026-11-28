@@ -58,8 +58,12 @@ class MuseDriver(abc.ABC):
         raise NotImplementedError
 
     @abc.abstractmethod
-    async def probe_account(self, account: AccountInfo) -> ProbeResult:
-        """Probe account session validity and available quota."""
+    async def probe_account(self, account: AccountInfo, check_quota: bool = False) -> ProbeResult:
+        """Probe session validity, and the usage allowance when asked.
+
+        Session validity and quota readability are separate results, so a
+        working session with an unreadable usage panel still reports `ok`.
+        """
         raise NotImplementedError
 
     def bind_blobs(self, blobs) -> None:
