@@ -47,7 +47,7 @@ func parseForm(w http.ResponseWriter, r *http.Request) (map[string]any, []mediac
 		defer func() { _ = r.MultipartForm.RemoveAll() }()
 	}
 	payload := map[string]any{}
-	for _, key := range []string{"model", "prompt", "size", "seconds"} {
+	for _, key := range []string{"model", "prompt", "size", "aspect_ratio", "seconds"} {
 		if value := strings.TrimSpace(r.FormValue(key)); value != "" {
 			payload[key] = value
 		}

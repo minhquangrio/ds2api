@@ -70,7 +70,7 @@ func parseFormBody(w http.ResponseWriter, r *http.Request) (map[string]any, []me
 	}
 
 	payload := map[string]any{}
-	for _, key := range []string{"model", "prompt", "size", "response_format", "quality", "user"} {
+	for _, key := range []string{"model", "prompt", "size", "aspect_ratio", "response_format", "quality", "user"} {
 		if value := strings.TrimSpace(r.FormValue(key)); value != "" {
 			payload[key] = value
 		}
@@ -81,6 +81,9 @@ func parseFormBody(w http.ResponseWriter, r *http.Request) (map[string]any, []me
 			return nil, nil, errors.New("n must be a number")
 		}
 		payload["n"] = count
+	}
+	if raw := strings.TrimSpace(r.FormValue("async")); raw != "" {
+		payload["async"] = raw
 	}
 	if len(r.MultipartForm.Value["mask"]) > 0 {
 		return nil, nil, errUnsupportedField

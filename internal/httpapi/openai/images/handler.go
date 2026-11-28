@@ -59,38 +59,16 @@ func (h *Handler) handle(w http.ResponseWriter, r *http.Request, surface string,
 		return
 	}
 
-	requested, _ := payload["model"].(string)
-	if strings.TrimSpace(requested) == "" {
-		shared.WriteOpenAIError(w, http.StatusBadRequest, "model is required")
-		return
-	}
-	target, resolved := config.ResolveModelTarget(h.Store, strings.TrimSpace(requested))
-	if !resolved || target.Provider != "muse" {
-		shared.WriteOpenAIErrorWithCode(w, http.StatusBadRequest,
-			"the images API is served by the muse provider; configure a muse account or use a muse model",
-			"unsupported_provider")
-		return
-	}
-	// Provider detection happens before auth so no DeepSeek login/PoW is used.
-	r.Header.Set("X-Ds2-Target-Provider", "muse")
-
-	a, err := h.Auth.Determine(r)
-	if err != nil {
-		status, detail := auth.MapAuthStatus(err)
-		shared.WriteOpenAIError(w, status, detail)
+	req, a, ok := h.prepareMediaRequest(w, r, payload, references, surface)
+	if !ok {
 		return
 	}
 	defer h.Auth.Release(a)
 
-	if err := h.Auth.EnforceKeyModelQuota(r, h.UsageLedger, target.Canonical); err != nil {
-		status, detail := auth.MapAuthStatus(err)
-		shared.WriteOpenAIError(w, status, detail)
-		return
-	}
-
-	req, err := mediacompat.NormalizeImageRequest(h.Store, payload, surface, references)
-	if err != nil {
-		writeNormalizeError(w, err)
+	// async=true queues the job at the worker instead of holding this request
+	// open, for callers behind a proxy or a serverless timeout.
+	if req.Async {
+		h.submitTask(w, r, a, req)
 		return
 	}
 	req.CallerID = a.CallerID
@@ -118,6 +96,56 @@ func (h *Handler) handle(w http.ResponseWriter, r *http.Request, surface string,
 		session.Success(http.StatusOK, "", historyContent(req, result), "stop", usageForHistory(result))
 	}
 	shared.WriteJSON(w, http.StatusOK, body)
+}
+
+// prepareMediaRequest runs the shared steps every images entry needs in the
+// same order: provider check, quota, normalization. Callers that succeed own
+// the returned auth and must release it. It answers the request itself on
+// failure, so the caller only checks the boolean.
+func (h *Handler) prepareMediaRequest(
+	w http.ResponseWriter,
+	r *http.Request,
+	payload map[string]any,
+	references []mediacompat.Reference,
+	surface string,
+) (mediacompat.ImageRequest, *auth.RequestAuth, bool) {
+	requested, _ := payload["model"].(string)
+	requested = strings.TrimSpace(requested)
+	if requested == "" {
+		shared.WriteOpenAIError(w, http.StatusBadRequest, "model is required")
+		return mediacompat.ImageRequest{}, nil, false
+	}
+	target, resolved := config.ResolveModelTarget(h.Store, requested)
+	if !resolved || target.Provider != "muse" {
+		shared.WriteOpenAIErrorWithCode(w, http.StatusBadRequest,
+			"the images API is served by the muse provider; configure a muse account or use a muse model",
+			"unsupported_provider")
+		return mediacompat.ImageRequest{}, nil, false
+	}
+	// Provider detection happens before auth so no DeepSeek login/PoW is used.
+	r.Header.Set("X-Ds2-Target-Provider", "muse")
+
+	a, err := h.Auth.Determine(r)
+	if err != nil {
+		status, detail := auth.MapAuthStatus(err)
+		shared.WriteOpenAIError(w, status, detail)
+		return mediacompat.ImageRequest{}, nil, false
+	}
+	if err := h.Auth.EnforceKeyModelQuota(r, h.UsageLedger, target.Canonical); err != nil {
+		h.Auth.Release(a)
+		status, detail := auth.MapAuthStatus(err)
+		shared.WriteOpenAIError(w, status, detail)
+		return mediacompat.ImageRequest{}, nil, false
+	}
+
+	req, err := mediacompat.NormalizeImageRequest(h.Store, payload, surface, references)
+	if err != nil {
+		h.Auth.Release(a)
+		writeNormalizeError(w, err)
+		return mediacompat.ImageRequest{}, nil, false
+	}
+	req.CallerID = a.CallerID
+	return req, a, true
 }
 
 func (h *Handler) startHistory(r *http.Request, a *auth.RequestAuth, req mediacompat.ImageRequest) *responsehistory.Session {
