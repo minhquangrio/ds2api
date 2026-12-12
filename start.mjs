@@ -15,6 +15,7 @@
 
 import { spawn, execSync } from 'child_process';
 import { createInterface } from 'readline';
+import { randomBytes } from 'crypto';
 import { existsSync } from 'fs';
 import { fileURLToPath } from 'url';
 import { dirname, join } from 'path';
@@ -29,11 +30,15 @@ const isWindows = process.platform === 'win32';
 const BINARY = join(__dirname, isWindows ? 'ds2api.exe' : 'ds2api');
 
 // 配置（从环境变量读取，与 Go 主程序保持一致）
+// 管理员密钥绝不使用可猜测的默认值：未配置时生成一次性随机密钥，
+// 并在启动横幅中提示（每次重启都会变化）。
+const generatedAdminKey = !process.env.DS2API_ADMIN_KEY;
 const CONFIG = {
   port: process.env.PORT || '5001',
   frontendPort: 5173,
   logLevel: process.env.LOG_LEVEL || 'INFO',
-  adminKey: process.env.DS2API_ADMIN_KEY || 'admin',
+  adminKey: process.env.DS2API_ADMIN_KEY || randomBytes(32).toString('base64url'),
+  adminKeyGenerated: generatedAdminKey,
   webuiDir: join(__dirname, 'webui'),
   staticAdminDir: process.env.DS2API_STATIC_ADMIN_DIR || join(__dirname, 'static', 'admin'),
 };
@@ -382,7 +387,11 @@ async function showMenu() {
   console.log(`\n${colors.bright}环境变量:${colors.reset}`);
   console.log(`  PORT:              ${colors.cyan}${CONFIG.port}${colors.reset}`);
   console.log(`  LOG_LEVEL:         ${colors.cyan}${CONFIG.logLevel}${colors.reset}`);
-  console.log(`  DS2API_ADMIN_KEY:  ${colors.cyan}${CONFIG.adminKey}${colors.reset}`);
+  if (CONFIG.adminKeyGenerated) {
+    console.log(`  DS2API_ADMIN_KEY:  ${colors.cyan}${CONFIG.adminKey}${colors.reset} ${colors.dim}(本次启动随机生成，重启后变化；设置该环境变量可固定)${colors.reset}`);
+  } else {
+    console.log(`  DS2API_ADMIN_KEY:  ${colors.green}(已通过环境变量设置)${colors.reset}`);
+  }
   console.log(`  GOPROXY:           ${colors.cyan}${MIRRORS.goproxy}${colors.reset}`);
   console.log(`  NPM_REGISTRY:      ${colors.cyan}${MIRRORS.npm}${colors.reset}`);
   console.log(`${colors.dim}  自定义: DS2API_ADMIN_KEY=密钥 PORT=5001 node start.mjs${colors.reset}`);

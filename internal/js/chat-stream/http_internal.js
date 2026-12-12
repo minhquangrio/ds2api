@@ -156,7 +156,10 @@ async function safeReadText(resp) {
 }
 
 function internalSecret() {
-  return asString(process.env.DS2API_VERCEL_INTERNAL_SECRET) || asString(process.env.DS2API_ADMIN_KEY) || 'admin';
+  // No literal fallback: the Go side rejects an empty secret, so a deployment
+  // that forgot to configure one fails closed instead of using a guessable
+  // constant that would expose the pooled upstream token.
+  return asString(process.env.DS2API_VERCEL_INTERNAL_SECRET) || asString(process.env.DS2API_ADMIN_KEY);
 }
 
 function buildInternalGoURL(req) {

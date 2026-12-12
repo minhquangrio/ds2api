@@ -19,6 +19,9 @@ type Handler struct {
 	// SPA routes that collide with protected admin API GET endpoints
 	// (e.g. /admin/settings, /admin/proxies).
 	WebUIFallback func(http.ResponseWriter, *http.Request) bool
+	// LoginLimiter throttles POST /admin/login per client IP. Nil disables
+	// throttling, which is only appropriate for tests.
+	LoginLimiter *LoginLimiter
 }
 
 var writeJSON = adminshared.WriteJSON

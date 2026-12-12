@@ -18,7 +18,7 @@ import (
 
 const (
 	allQuotasTimeout = 30 * time.Second
-	allQuotasWorkers = 8
+	allQuotasWorkers = 2
 )
 
 func (h *Handler) getAccountQuota(w http.ResponseWriter, r *http.Request) {

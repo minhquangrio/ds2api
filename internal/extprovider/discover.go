@@ -11,6 +11,8 @@ import (
 	"net/url"
 	"strings"
 	"time"
+
+	"ds2api/internal/netsafe"
 )
 
 var (
@@ -34,6 +36,9 @@ func DiscoverModels(ctx context.Context, baseURL, token string) ([]ProviderModel
 	normBase := NormalizeBaseURL(baseURL)
 	if normBase == "" {
 		return nil, errors.New("invalid base url")
+	}
+	if err := netsafe.CheckURL(normBase); err != nil {
+		return nil, err
 	}
 
 	targetURL := normBase + "/models"
@@ -82,7 +87,7 @@ func DiscoverModels(ctx context.Context, baseURL, token string) ([]ProviderModel
 	}
 
 	if resp.StatusCode != http.StatusOK {
-		return nil, RedactToken(fmt.Errorf("upstream returned status %d: %s", resp.StatusCode, string(body)), token)
+		return nil, RedactToken(fmt.Errorf("upstream returned status %d: %s", resp.StatusCode, previewBody(body, 300)), token)
 	}
 
 	models, err := parseModelsJSON(body)
@@ -91,6 +96,16 @@ func DiscoverModels(ctx context.Context, baseURL, token string) ([]ProviderModel
 	}
 
 	return models, nil
+}
+
+// previewBody bounds what an upstream error body contributes to an error
+// string, so a hostile or chatty upstream cannot inflate and reflect it.
+func previewBody(body []byte, limit int) string {
+	text := strings.TrimSpace(string(body))
+	if len(text) <= limit {
+		return text
+	}
+	return text[:limit] + "…"
 }
 
 func parseModelsJSON(data []byte) ([]ProviderModel, error) {

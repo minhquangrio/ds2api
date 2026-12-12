@@ -112,6 +112,7 @@ export default function TokenOverviewContainer({ config, authFetch, onNavigate, 
     const historyETagRef = useRef('')
     const usageETagRef = useRef('')
     const inFlightRef = useRef(false)
+    const lastQuotaFetchRef = useRef(0)
 
     useEffect(() => {
         usageETagRef.current = ''
@@ -159,12 +160,15 @@ export default function TokenOverviewContainer({ config, authFetch, onNavigate, 
 
             const usagePath = buildUsagePath(usageQueryParams(timeRange, customAppliedStart, customAppliedEnd))
 
+            const nowMs = Date.now()
+            const shouldFetchQuotas = !isSilent || (nowMs - lastQuotaFetchRef.current >= 60000)
+
             const [usageRes, historyRes, accountsRes, queueRes, geminiQuotasRes] = await Promise.allSettled([
                 apiFetch(usagePath, { headers: usageHeaders }),
                 apiFetch('/admin/chat-history', { headers: historyHeaders }),
                 apiFetch('/admin/accounts'),
                 apiFetch('/admin/queue/status'),
-                apiFetch('/admin/accounts/gemini/quotas')
+                shouldFetchQuotas ? apiFetch('/admin/accounts/gemini/quotas') : Promise.resolve(null)
             ])
 
             let hasNewUsage = false
@@ -208,9 +212,10 @@ export default function TokenOverviewContainer({ config, authFetch, onNavigate, 
                 setQueueStatus(data)
             }
 
-            if (geminiQuotasRes.status === 'fulfilled' && geminiQuotasRes.value.ok) {
+            if (geminiQuotasRes.status === 'fulfilled' && geminiQuotasRes.value && geminiQuotasRes.value.ok) {
                 const gData = await geminiQuotasRes.value.json()
                 setGeminiQuotas(Array.isArray(gData.accounts) ? gData.accounts : [])
+                lastQuotaFetchRef.current = Date.now()
             }
 
             setLastUpdatedTime(new Date())

@@ -12,7 +12,15 @@ const MAX_AUTO_FETCH_FAILURES = 3
 
 const DEFAULT_FORM = {
     admin: { jwt_expire_hours: 24 },
-    runtime: { account_max_inflight: 2, account_max_queue: 10, global_max_inflight: 10, token_refresh_interval_hours: 6 },
+    runtime: {
+        account_max_inflight: 2,
+        account_max_queue: 10,
+        global_max_inflight: 10,
+        token_refresh_interval_hours: 6,
+        proxy_max_inflight: 1,
+        gemini_proxy_cooldown_seconds: 8,
+        gemini_proxy_pacing_seconds: 3,
+    },
     responses: { store_ttl_seconds: 900 },
     embeddings: { provider: '' },
     auto_delete: { mode: 'none' },
@@ -60,6 +68,9 @@ function fromServerForm(data) {
             account_max_queue: Number(data.runtime?.account_max_queue || 10),
             global_max_inflight: Number(data.runtime?.global_max_inflight || 10),
             token_refresh_interval_hours: Number(data.runtime?.token_refresh_interval_hours || 6),
+            proxy_max_inflight: Number(data.runtime?.proxy_max_inflight ?? 1),
+            gemini_proxy_cooldown_seconds: Number(data.runtime?.gemini_proxy_cooldown_seconds ?? 8),
+            gemini_proxy_pacing_seconds: Number(data.runtime?.gemini_proxy_pacing_seconds ?? 3),
         },
         responses: {
             store_ttl_seconds: Number(data.responses?.store_ttl_seconds || 900),
@@ -99,6 +110,9 @@ function toServerPayload(form) {
             account_max_queue: Number(form.runtime.account_max_queue),
             global_max_inflight: Number(form.runtime.global_max_inflight),
             token_refresh_interval_hours: Number(form.runtime.token_refresh_interval_hours),
+            proxy_max_inflight: Number(form.runtime.proxy_max_inflight ?? 1),
+            gemini_proxy_cooldown_seconds: Number(form.runtime.gemini_proxy_cooldown_seconds ?? 8),
+            gemini_proxy_pacing_seconds: Number(form.runtime.gemini_proxy_pacing_seconds ?? 3),
         },
         responses: { store_ttl_seconds: Number(form.responses.store_ttl_seconds) },
         embeddings: { provider: String(form.embeddings.provider || '').trim() },
@@ -130,6 +144,7 @@ export function useSettingsForm({ apiFetch, t, onMessage, onRefresh, onForceLogo
     const [importMode, setImportMode] = useState('merge')
     const [importText, setImportText] = useState('')
     const [newPassword, setNewPassword] = useState('')
+    const [currentPassword, setCurrentPassword] = useState('')
     const [consecutiveFailures, setConsecutiveFailures] = useState(0)
     const [autoFetchPaused, setAutoFetchPaused] = useState(false)
     const [lastError, setLastError] = useState('')
@@ -230,18 +245,23 @@ export function useSettingsForm({ apiFetch, t, onMessage, onRefresh, onForceLogo
     }, [apiFetch, form, loadSettings, onMessage, onRefresh, t])
 
     const updatePassword = useCallback(async () => {
+        if (!String(currentPassword || '').trim()) {
+            onMessage('error', t('settings.currentPasswordRequired'))
+            return
+        }
         if (String(newPassword || '').trim().length < 4) {
             onMessage('error', t('settings.passwordTooShort'))
             return
         }
         setChangingPassword(true)
         try {
-            const { res, data } = await postPassword(apiFetch, newPassword.trim())
+            const { res, data } = await postPassword(apiFetch, currentPassword.trim(), newPassword.trim())
             if (!res.ok) {
                 onMessage('error', data.detail || t('settings.passwordUpdateFailed'))
                 return
             }
             onMessage('success', t('settings.passwordUpdated'))
+            setCurrentPassword('')
             setNewPassword('')
             if (typeof onForceLogout === 'function') {
                 onForceLogout()
@@ -251,7 +271,7 @@ export function useSettingsForm({ apiFetch, t, onMessage, onRefresh, onForceLogo
         } finally {
             setChangingPassword(false)
         }
-    }, [apiFetch, newPassword, onForceLogout, onMessage, t])
+    }, [apiFetch, currentPassword, newPassword, onForceLogout, onMessage, t])
 
     const loadExportData = useCallback(async () => {
         try {
@@ -362,6 +382,8 @@ export function useSettingsForm({ apiFetch, t, onMessage, onRefresh, onForceLogo
         setImportText,
         newPassword,
         setNewPassword,
+        currentPassword,
+        setCurrentPassword,
         consecutiveFailures,
         autoFetchPaused,
         lastError,

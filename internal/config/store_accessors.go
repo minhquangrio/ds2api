@@ -141,6 +141,63 @@ func (s *Store) RuntimeTokenRefreshIntervalHours() int {
 	return 6
 }
 
+// RuntimeProxyMaxInflight returns the max concurrent in-flight requests allowed
+// per proxy_id across all accounts sharing that proxy (0 = unlimited).
+func (s *Store) RuntimeProxyMaxInflight() int {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	if s.cfg.Runtime.ProxyMaxInflight != nil {
+		if *s.cfg.Runtime.ProxyMaxInflight < 0 {
+			return 0
+		}
+		return *s.cfg.Runtime.ProxyMaxInflight
+	}
+	if raw := strings.TrimSpace(os.Getenv("DS2API_PROXY_MAX_INFLIGHT")); raw != "" {
+		if n, err := strconv.Atoi(raw); err == nil && n >= 0 {
+			return n
+		}
+	}
+	return 1
+}
+
+// RuntimeGeminiProxyCooldownSeconds returns how long a proxy_id is cooled down
+// across all pools after a Gemini upstream 1095 throttle (0 = disabled).
+func (s *Store) RuntimeGeminiProxyCooldownSeconds() int {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	if s.cfg.Runtime.GeminiProxyCooldownSeconds != nil {
+		if *s.cfg.Runtime.GeminiProxyCooldownSeconds < 0 {
+			return 0
+		}
+		return *s.cfg.Runtime.GeminiProxyCooldownSeconds
+	}
+	if raw := strings.TrimSpace(os.Getenv("DS2API_GEMINI_PROXY_COOLDOWN_SECONDS")); raw != "" {
+		if n, err := strconv.Atoi(raw); err == nil && n >= 0 {
+			return n
+		}
+	}
+	return 8
+}
+
+// RuntimeGeminiProxyPacingSeconds returns the minimum spacing between Gemini
+// requests on the same exit proxy_id after a request completes (0 = disabled).
+func (s *Store) RuntimeGeminiProxyPacingSeconds() int {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	if s.cfg.Runtime.GeminiProxyPacingSeconds != nil {
+		if *s.cfg.Runtime.GeminiProxyPacingSeconds < 0 {
+			return 0
+		}
+		return *s.cfg.Runtime.GeminiProxyPacingSeconds
+	}
+	if raw := strings.TrimSpace(os.Getenv("DS2API_GEMINI_PROXY_PACING_SECONDS")); raw != "" {
+		if n, err := strconv.Atoi(raw); err == nil && n >= 0 {
+			return n
+		}
+	}
+	return 3
+}
+
 func (s *Store) AutoDeleteSessions() bool {
 	return s.AutoDeleteMode() != "none"
 }

@@ -68,9 +68,9 @@ func (h *Handler) createProvider(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	baseURL := extprovider.NormalizeBaseURL(input.BaseURL)
-	if baseURL == "" {
-		adminshared.WriteJSON(w, http.StatusBadRequest, map[string]any{"error": "valid base_url is required"})
+	baseURL, err := extprovider.ValidateBaseURL(input.BaseURL)
+	if err != nil {
+		adminshared.WriteJSON(w, http.StatusBadRequest, map[string]any{"error": err.Error()})
 		return
 	}
 
@@ -146,7 +146,12 @@ func (h *Handler) updateProvider(w http.ResponseWriter, r *http.Request) {
 		existing.Name = strings.TrimSpace(input.Name)
 	}
 	if strings.TrimSpace(input.BaseURL) != "" {
-		existing.BaseURL = extprovider.NormalizeBaseURL(input.BaseURL)
+		baseURL, err := extprovider.ValidateBaseURL(input.BaseURL)
+		if err != nil {
+			adminshared.WriteJSON(w, http.StatusBadRequest, map[string]any{"error": err.Error()})
+			return
+		}
+		existing.BaseURL = baseURL
 	}
 	if strings.TrimSpace(input.Token) != "" {
 		existing.Token = strings.TrimSpace(input.Token)
@@ -180,6 +185,10 @@ func (h *Handler) syncProvider(w http.ResponseWriter, r *http.Request) {
 	p, err := extprovider.GetProvider(id)
 	if err != nil {
 		adminshared.WriteJSON(w, http.StatusNotFound, map[string]any{"error": "provider not found"})
+		return
+	}
+	if err := extprovider.ValidateStoredBaseURL(p.BaseURL); err != nil {
+		adminshared.WriteJSON(w, http.StatusBadRequest, map[string]any{"error": err.Error()})
 		return
 	}
 
@@ -224,6 +233,10 @@ func (h *Handler) inspectProvider(w http.ResponseWriter, r *http.Request) {
 	p, err := extprovider.GetProvider(id)
 	if err != nil {
 		adminshared.WriteJSON(w, http.StatusNotFound, map[string]any{"error": "provider not found"})
+		return
+	}
+	if err := extprovider.ValidateStoredBaseURL(p.BaseURL); err != nil {
+		adminshared.WriteJSON(w, http.StatusBadRequest, map[string]any{"error": err.Error()})
 		return
 	}
 

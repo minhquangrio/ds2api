@@ -156,3 +156,46 @@ func TestIsKnownJSONRequestPathIncludesGeminiStream(t *testing.T) {
 		t.Fatal("expected Gemini stream generate path to be recognized as json")
 	}
 }
+
+// The UTF-8 guard buffers the whole body before RequireAdmin runs, so admin
+// routes must be capped before that read; otherwise an unauthenticated caller
+// can make the server buffer 100 MiB per request.
+func TestValidateJSONUTF8CapsAdminBodyBeforeAuth(t *testing.T) {
+	handler := ValidateJSONUTF8(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, err := io.ReadAll(r.Body)
+		if err == nil {
+			t.Fatalf("expected the admin body cap to reject the oversized body")
+		}
+		w.WriteHeader(http.StatusBadRequest)
+	}))
+
+	body := bytes.Repeat([]byte("a"), maxAdminAuthJSONBodySize+1024)
+	req := httptest.NewRequest(http.MethodPost, "/admin/login", bytes.NewReader(body))
+	req.Header.Set("Content-Type", "application/json")
+	rec := httptest.NewRecorder()
+
+	handler.ServeHTTP(rec, req)
+
+	if rec.Code != http.StatusBadRequest {
+		t.Fatalf("expected 400, got %d", rec.Code)
+	}
+}
+
+func TestAdminJSONBodyLimitScopes(t *testing.T) {
+	cases := []struct {
+		path string
+		want int64
+	}{
+		{"/admin/login", maxAdminAuthJSONBodySize},
+		{"/admin/verify", maxAdminAuthJSONBodySize},
+		{"/admin/config/import", maxAdminJSONBodySize},
+		{"/v1/chat/completions", 0},
+		{"/healthz", 0},
+	}
+	for _, tc := range cases {
+		req := httptest.NewRequest(http.MethodPost, tc.path, nil)
+		if got := adminJSONBodyLimit(req); got != tc.want {
+			t.Fatalf("adminJSONBodyLimit(%q) = %d, want %d", tc.path, got, tc.want)
+		}
+	}
+}

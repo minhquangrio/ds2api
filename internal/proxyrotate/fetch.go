@@ -52,11 +52,10 @@ func (m *Manager) fetch(ctx context.Context, normalized config.Proxy) (node, err
 		return node{}, fmt.Errorf("proxy rotate read failed: %w", err)
 	}
 	if response.StatusCode < 200 || response.StatusCode >= 300 {
-		preview := string(body)
-		if len(preview) > 180 {
-			preview = preview[:180] + "..."
-		}
-		return node{}, fmt.Errorf("proxy rotate endpoint returned HTTP %d: %s", response.StatusCode, preview)
+		// The endpoint is operator-supplied, but never reflect its response body:
+		// a mistyped or hostile endpoint would otherwise turn this error into an
+		// arbitrary-response read primitive through the admin API.
+		return node{}, fmt.Errorf("proxy rotate endpoint returned HTTP %d", response.StatusCode)
 	}
 
 	resolved, err := ParseProviderResponse(body, *rotate, m.now())

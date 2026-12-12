@@ -23,7 +23,15 @@ func IsTooLarge(err error) bool {
 	return errors.As(err, &maxErr)
 }
 
-const maxJSONUTF8ValidationSize = 100 << 20
+const (
+	maxJSONUTF8ValidationSize = 100 << 20
+	// The UTF-8 guard runs before RequireAdmin, so a generous global cap would
+	// let unauthenticated callers park hundreds of megabytes of heap per
+	// request. Admin payloads are small by design (config JSON, image-bed
+	// data_url uploads); login/verify bodies are tiny.
+	maxAdminJSONBodySize     = 16 << 20
+	maxAdminAuthJSONBodySize = 8 << 10
+)
 
 // ValidateJSONUTF8 validates complete JSON request bodies before downstream
 // decoders can silently replace malformed UTF-8 or stop before trailing bytes.
@@ -32,11 +40,31 @@ func ValidateJSONUTF8(next http.Handler) http.Handler {
 		return http.HandlerFunc(func(http.ResponseWriter, *http.Request) {})
 	}
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if limit := adminJSONBodyLimit(r); limit > 0 && r.Body != nil {
+			r.Body = http.MaxBytesReader(w, r.Body, limit)
+		}
 		if shouldValidateJSONBody(r) {
 			r.Body = validateAndReplayBody(r.Body)
 		}
 		next.ServeHTTP(w, r)
 	})
+}
+
+// adminJSONBodyLimit returns a pre-authentication body cap for admin routes so
+// the buffering below cannot be used as a memory-amplification DoS.
+func adminJSONBodyLimit(r *http.Request) int64 {
+	if r == nil || r.URL == nil {
+		return 0
+	}
+	path := r.URL.Path
+	switch path {
+	case "/admin/login", "/admin/verify":
+		return maxAdminAuthJSONBodySize
+	}
+	if strings.HasPrefix(path, "/admin/") {
+		return maxAdminJSONBodySize
+	}
+	return 0
 }
 
 func shouldValidateJSONBody(r *http.Request) bool {

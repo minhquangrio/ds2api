@@ -46,10 +46,18 @@ func shouldServeSPAForBrowserNavigation(r *http.Request) bool {
 }
 
 func (h *Handler) login(w http.ResponseWriter, r *http.Request) {
+	if !h.LoginLimiter.Allow(loginClientKey(r)) {
+		w.Header().Set("Retry-After", "60")
+		writeJSON(w, http.StatusTooManyRequests, map[string]any{"detail": "Too many login attempts. Try again later."})
+		return
+	}
 	var req map[string]any
 	_ = json.NewDecoder(r.Body).Decode(&req)
 	adminKey, _ := req["admin_key"].(string)
 	expireHours := intFrom(req["expire_hours"])
+	if expireHours > loginExpireHoursMax {
+		expireHours = loginExpireHoursMax
+	}
 	if !authn.VerifyAdminCredential(adminKey, h.Store) {
 		writeJSON(w, http.StatusUnauthorized, map[string]any{"detail": "Invalid admin key"})
 		return

@@ -29,6 +29,8 @@ export default function SettingsContainer({ onRefresh, onMessage, authFetch, onF
         setImportText,
         newPassword,
         setNewPassword,
+        currentPassword,
+        setCurrentPassword,
         consecutiveFailures,
         autoFetchPaused,
         lastError,
@@ -88,6 +90,8 @@ export default function SettingsContainer({ onRefresh, onMessage, authFetch, onF
                 setForm={setForm}
                 newPassword={newPassword}
                 setNewPassword={setNewPassword}
+                currentPassword={currentPassword}
+                setCurrentPassword={setCurrentPassword}
                 changingPassword={changingPassword}
                 onUpdatePassword={updatePassword}
             />

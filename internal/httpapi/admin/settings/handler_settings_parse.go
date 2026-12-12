@@ -77,6 +77,27 @@ func parseSettingsUpdateRequest(req map[string]any) (*config.AdminConfig, *confi
 			}
 			cfg.TokenRefreshIntervalHours = n
 		}
+		if v, exists := raw["proxy_max_inflight"]; exists {
+			n := intFrom(v)
+			if err := config.ValidateIntRange("runtime.proxy_max_inflight", n, 0, 256, true); err != nil {
+				return nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, err
+			}
+			cfg.ProxyMaxInflight = &n
+		}
+		if v, exists := raw["gemini_proxy_cooldown_seconds"]; exists {
+			n := intFrom(v)
+			if err := config.ValidateIntRange("runtime.gemini_proxy_cooldown_seconds", n, 0, 86400, true); err != nil {
+				return nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, err
+			}
+			cfg.GeminiProxyCooldownSeconds = &n
+		}
+		if v, exists := raw["gemini_proxy_pacing_seconds"]; exists {
+			n := intFrom(v)
+			if err := config.ValidateIntRange("runtime.gemini_proxy_pacing_seconds", n, 0, 60, true); err != nil {
+				return nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, err
+			}
+			cfg.GeminiProxyPacingSeconds = &n
+		}
 		if cfg.AccountMaxInflight > 0 && cfg.GlobalMaxInflight > 0 && cfg.GlobalMaxInflight < cfg.AccountMaxInflight {
 			return nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, fmt.Errorf("runtime.global_max_inflight must be >= runtime.account_max_inflight")
 		}

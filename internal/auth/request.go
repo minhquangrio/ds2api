@@ -59,6 +59,7 @@ type RequestAuth struct {
 	TargetAccount   string
 	Account         config.Account
 	TriedAccounts   map[string]bool
+	TriedProxies    map[string]bool
 	ToolsEnabled    bool
 	AllowedAccounts map[string]struct{}
 	resolver        *Resolver
@@ -222,6 +223,8 @@ func (r *Resolver) acquireManagedRequestAuthByProvider(ctx context.Context, call
 			accountAllowed(policy.Accounts, acc)
 	})
 	totalAccounts := countAllowedAccountsForProvider(r.Store.Accounts(), effectiveProvider, policy.Accounts)
+	const maxInitialGeminiProxyWait = 15 * time.Second
+	waitedProxyCooldown := false
 
 	for {
 		if target == "" && len(tried) >= totalAccounts {
@@ -238,6 +241,18 @@ func (r *Resolver) acquireManagedRequestAuthByProvider(ctx context.Context, call
 		}
 		acc, ok := r.Pool.AcquireWait(ctx, target, tried, filter)
 		if !ok {
+			if !waitedProxyCooldown && effectiveProvider == "gemini" && target == "" && ctx.Err() == nil {
+				if waitDur, found := r.Pool.EarliestProxyWait(tried, filter); found && waitDur > 0 && waitDur <= maxInitialGeminiProxyWait {
+					waitedProxyCooldown = true
+					timer := time.NewTimer(waitDur + 15*time.Millisecond)
+					select {
+					case <-ctx.Done():
+						timer.Stop()
+					case <-timer.C:
+						continue
+					}
+				}
+			}
 			if lastEnsureErr != nil {
 				return nil, lastEnsureErr
 			}
@@ -258,6 +273,7 @@ func (r *Resolver) acquireManagedRequestAuthByProvider(ctx context.Context, call
 			TargetAccount:   target,
 			Account:         acc,
 			TriedAccounts:   tried,
+			TriedProxies:    map[string]bool{},
 			ToolsEnabled:    toolsEnabled,
 			AllowedAccounts: policy.Accounts,
 			resolver:        r,
@@ -485,11 +501,21 @@ func (r *Resolver) SetAccountBanned(a *RequestAuth, reason string) {
 }
 
 func (r *Resolver) SwitchAccount(ctx context.Context, a *RequestAuth) bool {
-	if !a.UseConfigToken {
+	return r.SwitchAccountWait(ctx, a, 0)
+}
+
+// SwitchAccountWait switches to another eligible account, optionally waiting up
+// to maxWait for busy/paced proxies before falling back to another clean account
+// on a briefly cooled-down shared proxy.
+func (r *Resolver) SwitchAccountWait(ctx context.Context, a *RequestAuth, maxWait time.Duration) bool {
+	if r == nil || a == nil || !a.UseConfigToken {
 		return false
 	}
 	if strings.TrimSpace(a.TargetAccount) != "" {
 		return false
+	}
+	if ctx == nil {
+		ctx = context.Background()
 	}
 	if a.TriedAccounts == nil {
 		a.TriedAccounts = map[string]bool{}
@@ -502,25 +528,77 @@ func (r *Resolver) SwitchAccount(ctx context.Context, a *RequestAuth) bool {
 	if effectiveProvider == "" {
 		effectiveProvider = a.Account.AccountProvider()
 	}
-	filter := account.AccountFilter(func(acc config.Account) bool {
+	baseFilter := account.AccountFilter(func(acc config.Account) bool {
 		return acc.MatchesPoolType(a.ToolsEnabled) &&
 			acc.AccountProvider() == effectiveProvider &&
 			accountAllowed(a.AllowedAccounts, acc)
 	})
-	for {
-		acc, ok := r.Pool.Acquire("", a.TriedAccounts, filter)
-		if !ok {
-			return false
+	diffProxyFilter := account.AccountFilter(func(acc config.Account) bool {
+		if len(a.TriedProxies) > 0 {
+			if pid := account.EffectiveProxyID(acc); pid != "" && a.TriedProxies[pid] {
+				return false
+			}
 		}
-		a.Account = acc
-		a.AccountID = acc.Identifier()
-		if err := r.ensureManagedToken(ctx, a); err != nil {
-			a.TriedAccounts[a.AccountID] = true
-			r.Pool.Release(a.AccountID)
-			continue
+		return baseFilter(acc)
+	})
+
+	tryAcquireLoop := func(waitCtx context.Context, filter account.AccountFilter, allowWait bool) bool {
+		for {
+			var (
+				acc config.Account
+				ok  bool
+			)
+			if allowWait {
+				acc, ok = r.Pool.AcquireWait(waitCtx, "", a.TriedAccounts, filter)
+			} else {
+				acc, ok = r.Pool.Acquire("", a.TriedAccounts, filter)
+			}
+			if !ok {
+				return false
+			}
+			a.Account = acc
+			a.AccountID = acc.Identifier()
+			if err := r.ensureManagedToken(ctx, a); err != nil {
+				a.TriedAccounts[a.AccountID] = true
+				r.Pool.Release(a.AccountID)
+				continue
+			}
+			return true
 		}
-		return true
 	}
+
+	if maxWait <= 0 {
+		return tryAcquireLoop(ctx, diffProxyFilter, false)
+	}
+
+	deadline := time.Now().Add(maxWait)
+	phase1Ctx, cancel1 := context.WithDeadline(ctx, deadline)
+	ok := tryAcquireLoop(phase1Ctx, diffProxyFilter, true)
+	cancel1()
+	if ok || ctx.Err() != nil {
+		return ok
+	}
+
+	if len(a.TriedProxies) == 0 {
+		return false
+	}
+	waitDur, found := r.Pool.EarliestProxyWait(a.TriedAccounts, baseFilter)
+	if !found || time.Now().Add(waitDur).After(deadline) {
+		return false
+	}
+	if waitDur > 0 {
+		timer := time.NewTimer(waitDur + 15*time.Millisecond)
+		select {
+		case <-ctx.Done():
+			timer.Stop()
+			return false
+		case <-timer.C:
+		}
+	}
+	a.TriedProxies = map[string]bool{}
+	phase2Ctx, cancel2 := context.WithDeadline(ctx, deadline)
+	defer cancel2()
+	return tryAcquireLoop(phase2Ctx, baseFilter, true)
 }
 
 func (a *RequestAuth) SwitchAccount(ctx context.Context) bool {
@@ -528,6 +606,15 @@ func (a *RequestAuth) SwitchAccount(ctx context.Context) bool {
 		return false
 	}
 	return a.resolver.SwitchAccount(ctx, a)
+}
+
+// SwitchAccountWait switches to another eligible account, waiting up to maxWait
+// when proxies are briefly busy or cooling down.
+func (a *RequestAuth) SwitchAccountWait(ctx context.Context, maxWait time.Duration) bool {
+	if a == nil || a.resolver == nil {
+		return false
+	}
+	return a.resolver.SwitchAccountWait(ctx, a, maxWait)
 }
 
 // CoolDown đặt cooldown cho account hiện tại. Đối xứng với SwitchAccount,
@@ -540,9 +627,35 @@ func (a *RequestAuth) CoolDown(d time.Duration) bool {
 	return true
 }
 
+// CoolDownProxy marks the current account's proxy as excluded for this request
+// and cools it down in the shared pool for d so concurrent pools also avoid it.
+func (a *RequestAuth) CoolDownProxy(d time.Duration) bool {
+	if a == nil || !a.UseConfigToken {
+		return false
+	}
+	pid := account.EffectiveProxyID(a.Account)
+	if pid == "" {
+		return false
+	}
+	if a.TriedProxies == nil {
+		a.TriedProxies = map[string]bool{}
+	}
+	a.TriedProxies[pid] = true
+	if d > 0 && a.resolver != nil && a.resolver.Pool != nil {
+		a.resolver.Pool.SetProxyCooldown(pid, d)
+	}
+	return true
+}
+
 func (r *Resolver) Release(a *RequestAuth) {
 	if a == nil || !a.UseConfigToken || a.AccountID == "" {
 		return
+	}
+	if a.Account.IsGemini() && r.Store != nil {
+		if sec := r.Store.RuntimeGeminiProxyPacingSeconds(); sec > 0 {
+			r.Pool.ReleaseWithProxyPacing(a.AccountID, time.Duration(sec)*time.Second)
+			return
+		}
 	}
 	r.Pool.Release(a.AccountID)
 }

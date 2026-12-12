@@ -172,3 +172,24 @@ func TestStreamParserBardErrorInfo1095(t *testing.T) {
 		t.Errorf("regular frame should have LastErrorCode 0, got %d", regularParser.LastErrorCode())
 	}
 }
+
+func TestGrowthShortenedPrefixDoesNotPanic(t *testing.T) {
+	cases := []struct {
+		name string
+		next string
+		sent string
+		want string
+	}{
+		{name: "exact_equal", next: "hello", sent: "hello", want: ""},
+		{name: "shorter_ascii_prefix", next: "hello", sent: "hello world", want: ""},
+		{name: "shorter_utf8_prefix", next: "Xin chào Việt", sent: "Xin chào Việt Nam", want: ""},
+		{name: "normal_growth", next: "Xin chào Việt Nam", sent: "Xin chào", want: " Việt Nam"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := growth(tc.next, tc.sent); got != tc.want {
+				t.Fatalf("growth(%q, %q) = %q, want %q", tc.next, tc.sent, got, tc.want)
+			}
+		})
+	}
+}

@@ -80,7 +80,16 @@ func writeConfigBytes(path string, b []byte) error {
 		return cleanup(fmt.Errorf("close config temp file: %w", err))
 	}
 	if err := os.Rename(tmpName, path); err != nil {
-		return cleanup(fmt.Errorf("replace config file: %w", err))
+		// Windows refuses to rename over a target another handle keeps open
+		// without FILE_SHARE_DELETE (callers and tests may hold the config
+		// file open). Fall back to an in-place overwrite; the mode is
+		// re-applied right after, so secrets on disk never widen.
+		if writeErr := os.WriteFile(path, b, 0o600); writeErr != nil {
+			return cleanup(fmt.Errorf("replace config file: %w (fallback write failed: %v)", err, writeErr))
+		}
+		if removeErr := os.Remove(tmpName); removeErr != nil && !os.IsNotExist(removeErr) {
+			Logger.Warn("[config] remove temp config file failed", "path", tmpName, "error", removeErr)
+		}
 	}
 	if err := os.Chmod(path, 0o600); err != nil {
 		return fmt.Errorf("chmod config file: %w", err)

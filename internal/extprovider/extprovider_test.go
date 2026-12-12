@@ -100,6 +100,9 @@ func TestStoreCRUD(t *testing.T) {
 }
 
 func TestDiscoverModelsMocked(t *testing.T) {
+	// The mock upstream listens on loopback, which the outbound guard blocks by
+	// default; this opt-out is what an operator would use for a private upstream.
+	t.Setenv("DS2API_ALLOW_PRIVATE_UPSTREAM", "1")
 	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path == "/v1/models" {
 			w.WriteHeader(http.StatusOK)
@@ -129,6 +132,7 @@ func TestDiscoverModelsMocked(t *testing.T) {
 }
 
 func TestInspectModelMocked(t *testing.T) {
+	t.Setenv("DS2API_ALLOW_PRIVATE_UPSTREAM", "1")
 	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path == "/v1/chat/completions" {
 			var body map[string]any
@@ -221,6 +225,7 @@ func TestInspectModelMocked(t *testing.T) {
 // any 2xx marked tools/reasoning/vision as supported, because OpenAI-compatible
 // servers routinely accept and ignore those parameters.
 func TestInspectModelDoesNotTrustBareOK(t *testing.T) {
+	t.Setenv("DS2API_ALLOW_PRIVATE_UPSTREAM", "1")
 	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		// Always 200 with plain text, ignoring tools / reasoning_effort / images.
 		w.WriteHeader(http.StatusOK)
@@ -245,6 +250,7 @@ func TestInspectModelDoesNotTrustBareOK(t *testing.T) {
 // TestInspectErrorRedactsToken ensures the stored inspection error cannot leak
 // the provider credential back into the console.
 func TestInspectErrorRedactsToken(t *testing.T) {
+	t.Setenv("DS2API_ALLOW_PRIVATE_UPSTREAM", "1")
 	const secret = "sk-super-secret-token-value"
 	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.WriteHeader(http.StatusUnauthorized)

@@ -193,6 +193,47 @@ func UsingDefaultAdminKey(store AdminConfigReader) bool {
 	return strings.TrimSpace(os.Getenv("DS2API_ADMIN_KEY")) == ""
 }
 
+// placeholderAdminKeys are the values shipped by the templates and docs. They
+// are guaranteed to be tried first by any scanner, so they must never protect a
+// live deployment.
+var placeholderAdminKeys = map[string]struct{}{
+	"admin":     {},
+	"ds2api":    {},
+	"change-me": {},
+	"changeme":  {},
+	"password":  {},
+	"123456":    {},
+	"test":      {},
+	"secret":    {},
+}
+
+func isPlaceholderAdminKey(key string) bool {
+	_, ok := placeholderAdminKeys[strings.ToLower(strings.TrimSpace(key))]
+	return ok
+}
+
+// WarnInsecureAdminConfig logs actionable warnings for the two settings that
+// turn an otherwise sound admin design into an easy takeover: a weak admin key
+// and a missing dedicated JWT signing secret.
+func WarnInsecureAdminConfig(store AdminConfigReader) {
+	if strings.TrimSpace(os.Getenv("DS2API_JWT_SECRET")) == "" {
+		slog.Warn("DS2API_JWT_SECRET is not set: admin JWTs are signed with the admin password hash or admin key, so a weak/dumped credential allows offline token forgery; set a dedicated random secret (>= 32 bytes)")
+	}
+	key := effectiveAdminKey(store)
+	if key == "" {
+		return
+	}
+	if isPlaceholderAdminKey(key) {
+		slog.Warn("DS2API_ADMIN_KEY is a well-known placeholder value: the admin panel is trivially compromised; rotate it immediately")
+		return
+	}
+	if len(key) < minAdminKeyLength {
+		slog.Warn("DS2API_ADMIN_KEY is shorter than the recommended minimum", "min_length", minAdminKeyLength)
+	}
+}
+
+const minAdminKeyLength = 16
+
 func HashAdminPassword(raw string) string {
 	raw = strings.TrimSpace(raw)
 	if raw == "" {

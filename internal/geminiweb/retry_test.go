@@ -36,10 +36,10 @@ func (m *mockStore) Update(fn func(*config.Config) error) error {
 }
 
 func TestGeminiCooldownDuration(t *testing.T) {
-	t.Run("Default60s", func(t *testing.T) {
+	t.Run("Default20s", func(t *testing.T) {
 		t.Setenv("DS2API_GEMINI_COOLDOWN_SECONDS", "")
-		if d := geminiCooldownDuration(); d != 60*time.Second {
-			t.Errorf("expected 60s, got %v", d)
+		if d := geminiCooldownDuration(); d != 20*time.Second {
+			t.Errorf("expected 20s, got %v", d)
 		}
 	})
 
@@ -50,10 +50,10 @@ func TestGeminiCooldownDuration(t *testing.T) {
 		}
 	})
 
-	t.Run("InvalidDurationFallsBackTo60s", func(t *testing.T) {
+	t.Run("InvalidDurationFallsBackTo20s", func(t *testing.T) {
 		t.Setenv("DS2API_GEMINI_COOLDOWN_SECONDS", "invalid")
-		if d := geminiCooldownDuration(); d != 60*time.Second {
-			t.Errorf("expected 60s fallback, got %v", d)
+		if d := geminiCooldownDuration(); d != 20*time.Second {
+			t.Errorf("expected 20s fallback, got %v", d)
 		}
 	})
 }
@@ -65,7 +65,7 @@ func TestGeminiRetryCeiling(t *testing.T) {
 		}
 	})
 
-	t.Run("DynamicCalculationAndCap", func(t *testing.T) {
+	t.Run("DynamicCalculationAndCapAt16", func(t *testing.T) {
 		store := &mockStore{
 			cfg: config.Config{
 				Accounts: []config.Account{
@@ -79,14 +79,24 @@ func TestGeminiRetryCeiling(t *testing.T) {
 			t.Errorf("expected 2 schedulable gemini accounts, got %d", c)
 		}
 
-		// Add 5 more gemini accounts -> total 7 -> ceiling caps at 5
-		for i := 3; i <= 7; i++ {
+		// Add 6 more gemini accounts -> total 8 -> must cover all 8 (not capped at 5)
+		for i := 3; i <= 8; i++ {
 			store.cfg.Accounts = append(store.cfg.Accounts, config.Account{
 				Email: "g@test.com", Provider: "gemini",
 			})
 		}
-		if c := geminiRetryCeiling(store); c != 5 {
-			t.Errorf("expected ceiling of 5, got %d", c)
+		if c := geminiRetryCeiling(store); c != 8 {
+			t.Errorf("expected ceiling of 8, got %d", c)
+		}
+
+		// Add 12 more gemini accounts -> total 20 -> ceiling caps at 16
+		for i := 9; i <= 20; i++ {
+			store.cfg.Accounts = append(store.cfg.Accounts, config.Account{
+				Email: "g@test.com", Provider: "gemini",
+			})
+		}
+		if c := geminiRetryCeiling(store); c != 16 {
+			t.Errorf("expected ceiling of 16, got %d", c)
 		}
 	})
 }
@@ -100,6 +110,8 @@ func dummyClientForCookies(rawCookies string) *Client {
 
 func setupTestAuth(t *testing.T) (*mockStore, *auth.Resolver, *auth.RequestAuth) {
 	t.Helper()
+	t.Setenv("DS2API_GEMINI_PROXY_COOLDOWN_SECONDS", "0")
+	t.Setenv("DS2API_GEMINI_PROXY_PACING_SECONDS", "0")
 	t.Setenv("DS2API_CONFIG_JSON", `{
 		"keys":["managed-key"],
 		"accounts":[
@@ -224,5 +236,126 @@ func TestExecuteStreamWithRetry_MidStreamThrottleDoesNotRetry(t *testing.T) {
 	}
 	if thinking != "partial-thought" || text != "partial-text" {
 		t.Errorf("expected partial output returned, got: %s / %s", thinking, text)
+	}
+}
+
+func TestExecuteTurnWithRetry_SkipsAccountsSharingThrottledProxy(t *testing.T) {
+	t.Setenv("DS2API_PROXY_MAX_INFLIGHT", "1")
+	t.Setenv("DS2API_GEMINI_PROXY_COOLDOWN_SECONDS", "60")
+	t.Setenv("DS2API_CONFIG_JSON", `{
+		"keys":["managed-key"],
+		"proxies":[
+			{"id":"proxy_1","type":"http","host":"10.0.0.1","port":8080},
+			{"id":"proxy_2","type":"http","host":"10.0.0.2","port":8080}
+		],
+		"accounts":[
+			{"email":"g1@test.com","provider":"gemini","cookies":"__Secure-1PSID=sid1","token":"tok-1","proxy_id":"proxy_1"},
+			{"email":"g2@test.com","provider":"gemini","cookies":"__Secure-1PSID=sid2","token":"tok-2","proxy_id":"proxy_1"},
+			{"email":"g3@test.com","provider":"gemini","cookies":"__Secure-1PSID=sid3","token":"tok-3","proxy_id":"proxy_2"}
+		]
+	}`)
+	realStore := config.LoadStore()
+	pool := account.NewPool(realStore)
+	resolver := auth.NewResolver(realStore, pool, func(_ context.Context, acc config.Account) (string, error) {
+		return acc.Token, nil
+	})
+
+	rt := DefaultRuntime()
+	rt.mu.Lock()
+	rt.clients["g1@test.com"] = dummyClientForCookies("__Secure-1PSID=sid1")
+	rt.clients["g2@test.com"] = dummyClientForCookies("__Secure-1PSID=sid2")
+	rt.clients["g3@test.com"] = dummyClientForCookies("__Secure-1PSID=sid3")
+	rt.mu.Unlock()
+
+	req := httptest.NewRequest("POST", "/v1/chat/completions", nil)
+	req.Header.Set("x-api-key", "managed-key")
+	authCtx, err := resolver.DetermineForProvider(req, "gemini")
+	if err != nil {
+		t.Fatalf("setup determine failed: %v", err)
+	}
+	defer resolver.Release(authCtx)
+
+	if authCtx.AccountID != "g1@test.com" {
+		t.Fatalf("expected initial account g1@test.com, got %q", authCtx.AccountID)
+	}
+
+	var switchedTo string
+	if !switchAfterThrottle(context.Background(), authCtx, realStore, 0, "turn") {
+		t.Fatal("expected switchAfterThrottle to succeed using g3 on proxy_2")
+	}
+	switchedTo = authCtx.AccountID
+	if switchedTo != "g3@test.com" {
+		t.Fatalf("expected switchAfterThrottle to skip g2 (same proxy_1) and pick g3@test.com, got %q", switchedTo)
+	}
+	if !pool.IsProxyCoolingDown("proxy_1") {
+		t.Fatal("expected proxy_1 to be marked cooling down in pool after 1095 throttle")
+	}
+
+	rt.mu.RLock()
+	_, g1StillCached := rt.clients["g1@test.com"]
+	rt.mu.RUnlock()
+	if !g1StillCached {
+		t.Fatal("expected 1095 throttle not to evict cached session client for g1@test.com")
+	}
+}
+
+func TestExecuteTurnWithRetry_SharedProxyFallbackAfterShortCooldown(t *testing.T) {
+	t.Setenv("DS2API_PROXY_MAX_INFLIGHT", "1")
+	t.Setenv("DS2API_GEMINI_PROXY_COOLDOWN_SECONDS", "1")
+	t.Setenv("DS2API_GEMINI_PROXY_PACING_SECONDS", "0")
+	t.Setenv("DS2API_CONFIG_JSON", `{
+		"keys":["managed-key"],
+		"proxies":[
+			{"id":"proxy_1","type":"http","host":"10.0.0.1","port":8080}
+		],
+		"accounts":[
+			{"email":"g1@test.com","provider":"gemini","cookies":"__Secure-1PSID=sid1","token":"tok-1","proxy_id":"proxy_1"},
+			{"email":"g2@test.com","provider":"gemini","cookies":"__Secure-1PSID=sid2","token":"tok-2","proxy_id":"proxy_1"}
+		]
+	}`)
+	realStore := config.LoadStore()
+	pool := account.NewPool(realStore)
+	resolver := auth.NewResolver(realStore, pool, func(_ context.Context, acc config.Account) (string, error) {
+		return acc.Token, nil
+	})
+
+	rt := DefaultRuntime()
+	rt.mu.Lock()
+	rt.clients["g1@test.com"] = dummyClientForCookies("__Secure-1PSID=sid1")
+	rt.clients["g2@test.com"] = dummyClientForCookies("__Secure-1PSID=sid2")
+	rt.mu.Unlock()
+
+	req := httptest.NewRequest("POST", "/v1/chat/completions", nil)
+	req.Header.Set("x-api-key", "managed-key")
+	authCtx, err := resolver.DetermineForProvider(req, "gemini")
+	if err != nil {
+		t.Fatalf("setup determine failed: %v", err)
+	}
+	defer resolver.Release(authCtx)
+
+	if authCtx.AccountID != "g1@test.com" {
+		t.Fatalf("expected initial account g1@test.com, got %q", authCtx.AccountID)
+	}
+	if !switchAfterThrottle(context.Background(), authCtx, realStore, 0, "turn") {
+		t.Fatal("expected switchAfterThrottle to wait out 1s proxy_1 cooldown and switch to g2@test.com")
+	}
+	if authCtx.AccountID != "g2@test.com" {
+		t.Fatalf("expected fallback to g2@test.com on shared proxy_1, got %q", authCtx.AccountID)
+	}
+
+	// Simulate an incoming request arriving while proxy_1 is briefly cooling down
+	// (500ms) with clean g2@test.com available: DetermineForProvider should wait
+	// briefly instead of failing immediately with ErrAllAccountsBusy.
+	resolver.Release(authCtx)
+	pool.SetProxyCooldown("proxy_1", 300*time.Millisecond)
+	req2 := httptest.NewRequest("POST", "/v1/chat/completions", nil)
+	req2.Header.Set("x-api-key", "managed-key")
+	authCtx2, err := resolver.DetermineForProvider(req2, "gemini")
+	if err != nil {
+		t.Fatalf("expected DetermineForProvider to wait out brief proxy cooldown, got %v", err)
+	}
+	defer resolver.Release(authCtx2)
+	if authCtx2.AccountID != "g2@test.com" {
+		t.Fatalf("expected g2@test.com after brief proxy cooldown cleared, got %q", authCtx2.AccountID)
 	}
 }

@@ -3,6 +3,9 @@ services:
     image: ghcr.io/ouqiting/ds2api:latest
     container_name: ds2api
     restart: always
+    # Needed only because the bind mounts below are owned by the host user.
+    # Prefer removing this line and chown-ing ./config.json and ./data to the
+    # image user (ds2api) once you can, so a gateway RCE does not start as root.
     user: "0:0"
     env_file:
       - .env
@@ -15,5 +18,11 @@ services:
     environment:
       - TZ=Asia/Shanghai
       - LOG_LEVEL=INFO
-      - DS2API_ADMIN_KEY=${DS2API_ADMIN_KEY:-ds2api}
+      # No weak default: the gateway refuses to start without an explicit admin
+      # credential. Generate one with: openssl rand -base64 32
+      - DS2API_ADMIN_KEY=${DS2API_ADMIN_KEY:?DS2API_ADMIN_KEY must be set to a random value of at least 32 bytes}
       - DS2API_CONFIG_PATH=/data/config.json
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL

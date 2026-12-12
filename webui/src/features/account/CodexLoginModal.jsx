@@ -13,6 +13,7 @@ import {
 import clsx from 'clsx'
 
 import { useI18n } from '../../i18n'
+import { safeHref } from '../../utils/safeUrl'
 
 export default function CodexLoginModal({ isOpen, onClose, authFetch, onSuccess, onMessage }) {
     const { t } = useI18n()
@@ -200,7 +201,7 @@ export default function CodexLoginModal({ isOpen, onClose, authFetch, onSuccess,
 
                         <div className="flex items-center gap-2">
                             <a
-                                href={sessionData.authorize_url}
+                                href={safeHref(sessionData.authorize_url) || undefined}
                                 target="_blank"
                                 rel="noreferrer"
                                 className="flex-1 inline-flex items-center justify-center gap-2 py-2.5 px-4 rounded-xl bg-primary text-primary-foreground font-semibold text-xs hover:opacity-90 transition shadow-md shadow-primary/20"

@@ -24,7 +24,6 @@ from .quota_text import parse_quota_text
 
 logger = logging.getLogger("muse_worker.quota")
 
-DOCK_TIMEOUT = float(30000)
 DIALOG_TIMEOUT = float(15.0)
 POLL_SECONDS = float(0.2)
 # muse.ai intermittently renders "Something went wrong" / "Connection error"

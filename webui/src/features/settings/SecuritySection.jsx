@@ -6,6 +6,8 @@ export default function SecuritySection({
     setForm,
     newPassword,
     setNewPassword,
+    currentPassword,
+    setCurrentPassword,
     changingPassword,
     onUpdatePassword,
 }) {
@@ -29,12 +31,22 @@ export default function SecuritySection({
                 </label>
                 <label className="text-sm space-y-2">
                     <span className="text-muted-foreground">{t('settings.newPassword')}</span>
-                    <div className="flex gap-2">
+                    <div className="flex flex-col gap-2">
+                        <input
+                            type="password"
+                            value={currentPassword}
+                            onChange={(e) => setCurrentPassword(e.target.value)}
+                            placeholder={t('settings.currentPasswordPlaceholder')}
+                            autoComplete="current-password"
+                            className="w-full bg-background border border-border rounded-lg px-3 py-2"
+                        />
+                        <div className="flex gap-2">
                         <input
                             type="password"
                             value={newPassword}
                             onChange={(e) => setNewPassword(e.target.value)}
                             placeholder={t('settings.newPasswordPlaceholder')}
+                            autoComplete="new-password"
                             className="w-full bg-background border border-border rounded-lg px-3 py-2"
                         />
                         <button
@@ -46,6 +58,7 @@ export default function SecuritySection({
                             <Lock className="w-4 h-4" />
                             {changingPassword ? t('settings.updating') : t('settings.updatePassword')}
                         </button>
+                        </div>
                     </div>
                 </label>
             </div>

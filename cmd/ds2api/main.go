@@ -29,6 +29,7 @@ func main() {
 		config.Logger.Error("server initialization failed", "error", err)
 		os.Exit(1)
 	}
+	auth.WarnInsecureAdminConfig(app.Store)
 	port := strings.TrimSpace(os.Getenv("PORT"))
 	if port == "" {
 		port = "5001"
@@ -38,6 +39,11 @@ func main() {
 		Addr:              "0.0.0.0:" + port,
 		Handler:           app.Router,
 		ReadHeaderTimeout: 5 * time.Second,
+		// Body reads and idle keep-alives are bounded; WriteTimeout stays unset
+		// because SSE completions legitimately stream for minutes.
+		ReadTimeout:    60 * time.Second,
+		IdleTimeout:    120 * time.Second,
+		MaxHeaderBytes: 1 << 20,
 	}
 	localURL := fmt.Sprintf("http://127.0.0.1:%s", port)
 	lanIP := detectLANIPv4()

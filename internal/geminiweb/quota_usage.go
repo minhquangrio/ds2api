@@ -235,7 +235,7 @@ func (c *Client) FetchExtraQuota(ctx context.Context) (*ExtraQuotaInfo, error) {
 	return info, nil
 }
 
-const quotaCacheTTL = 45 * time.Second
+const quotaCacheTTL = 60 * time.Second
 
 func (c *Client) GetFullQuota(ctx context.Context, forceRefresh bool) (*GeminiAccountQuotaSummary, error) {
 	if !forceRefresh {
@@ -285,12 +285,10 @@ func (c *Client) GetFullQuota(ctx context.Context, forceRefresh bool) (*GeminiAc
 		summary.ExtraFeatures = *extra
 	}
 
-	if len(partErrors) == 0 {
-		c.mu.Lock()
-		c.quotaCache = summary
-		c.quotaCached = time.Now()
-		c.mu.Unlock()
-	}
+	c.mu.Lock()
+	c.quotaCache = summary
+	c.quotaCached = time.Now()
+	c.mu.Unlock()
 
 	return cloneQuotaSummary(summary), nil
 }

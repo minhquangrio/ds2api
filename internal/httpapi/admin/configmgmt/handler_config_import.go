@@ -44,6 +44,7 @@ func (h *Handler) configImport(w http.ResponseWriter, r *http.Request) {
 	incoming.ClearAccountTokens()
 
 	importedKeys, importedAccounts := 0, 0
+	importedAdminChangeIgnored := false
 	err = h.Store.Update(func(c *config.Config) error {
 		next := c.Clone()
 		if mode == "replace" {
@@ -51,6 +52,11 @@ func (h *Handler) configImport(w http.ResponseWriter, r *http.Request) {
 			next.Accounts = normalizeAndDedupeAccounts(next.Accounts)
 			next.VercelSyncHash = c.VercelSyncHash
 			next.VercelSyncTime = c.VercelSyncTime
+			// The admin credential is never imported: a "replace" payload that
+			// omits the admin block would otherwise wipe password_hash and lock
+			// every admin out, and a payload that sets it would let any admin
+			// token install a known credential (persistent takeover).
+			next.Admin = c.Admin
 			importedKeys = len(next.APIKeys)
 			importedAccounts = len(next.Accounts)
 		} else {
@@ -99,13 +105,13 @@ func (h *Handler) configImport(w http.ResponseWriter, r *http.Request) {
 				next.Vercel = incomingVercel
 			}
 			if strings.TrimSpace(incoming.Admin.PasswordHash) != "" {
-				next.Admin.PasswordHash = incoming.Admin.PasswordHash
+				// Ignored on purpose: changing the admin credential must go
+				// through POST /admin/settings/password (which bumps
+				// jwt_valid_after_unix), never through a config payload.
+				importedAdminChangeIgnored = true
 			}
 			if incoming.Admin.JWTExpireHours > 0 {
 				next.Admin.JWTExpireHours = incoming.Admin.JWTExpireHours
-			}
-			if incoming.Admin.JWTValidAfterUnix > 0 {
-				next.Admin.JWTValidAfterUnix = incoming.Admin.JWTValidAfterUnix
 			}
 			if incoming.Runtime.AccountMaxInflight > 0 {
 				next.Runtime.AccountMaxInflight = incoming.Runtime.AccountMaxInflight
@@ -118,6 +124,18 @@ func (h *Handler) configImport(w http.ResponseWriter, r *http.Request) {
 			}
 			if incoming.Runtime.TokenRefreshIntervalHours > 0 {
 				next.Runtime.TokenRefreshIntervalHours = incoming.Runtime.TokenRefreshIntervalHours
+			}
+			if incoming.Runtime.ProxyMaxInflight != nil {
+				v := *incoming.Runtime.ProxyMaxInflight
+				next.Runtime.ProxyMaxInflight = &v
+			}
+			if incoming.Runtime.GeminiProxyCooldownSeconds != nil {
+				v := *incoming.Runtime.GeminiProxyCooldownSeconds
+				next.Runtime.GeminiProxyCooldownSeconds = &v
+			}
+			if incoming.Runtime.GeminiProxyPacingSeconds != nil {
+				v := *incoming.Runtime.GeminiProxyPacingSeconds
+				next.Runtime.GeminiProxyPacingSeconds = &v
 			}
 		}
 
@@ -140,10 +158,11 @@ func (h *Handler) configImport(w http.ResponseWriter, r *http.Request) {
 
 	h.Pool.Reset()
 	writeJSON(w, http.StatusOK, map[string]any{
-		"success":           true,
-		"mode":              mode,
-		"imported_keys":     importedKeys,
-		"imported_accounts": importedAccounts,
-		"message":           "config imported",
+		"success":              true,
+		"mode":                 mode,
+		"imported_keys":        importedKeys,
+		"imported_accounts":    importedAccounts,
+		"admin_change_ignored": importedAdminChangeIgnored,
+		"message":              "config imported",
 	})
 }

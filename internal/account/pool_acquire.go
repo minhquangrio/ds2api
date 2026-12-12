@@ -2,6 +2,7 @@ package account
 
 import (
 	"context"
+	"time"
 
 	"ds2api/internal/config"
 )
@@ -37,22 +38,33 @@ func (p *Pool) AcquireWait(ctx context.Context, target string, exclude map[strin
 			p.mu.Unlock()
 			return config.Account{}, false
 		}
-		waiter := make(chan struct{})
-		p.waiters = append(p.waiters, waiter)
+		waiterCh := make(chan struct{})
+		p.waiters = append(p.waiters, poolWaiter{
+			ch:      waiterCh,
+			target:  target,
+			exclude: exclude,
+			filter:  filter,
+		})
 		p.mu.Unlock()
 
 		select {
 		case <-ctx.Done():
 			p.mu.Lock()
-			p.removeWaiterLocked(waiter)
+			if !p.removeWaiterLocked(waiterCh) {
+				// Another goroutine already closed waiterCh to wake us up;
+				// pass the wakeup along so another eligible waiter doesn't stall.
+				p.notifyWaiterLocked()
+			}
 			p.mu.Unlock()
 			return config.Account{}, false
-		case <-waiter:
+		case <-waiterCh:
 		}
 	}
 }
 
 func (p *Pool) acquireLocked(target string, exclude map[string]bool, filter AccountFilter) (config.Account, bool) {
+	now := p.nowTime()
+	proxyCounts := p.proxyInUseCountsLocked()
 	if target != "" {
 		if exclude[target] || !p.canAcquireIDLocked(target) {
 			return config.Account{}, false
@@ -67,15 +79,22 @@ func (p *Pool) acquireLocked(target string, exclude map[string]bool, filter Acco
 		if filter != nil && !filter(acc) {
 			return config.Account{}, false
 		}
+		if !p.canAcquireProxyLocked(EffectiveProxyID(acc), proxyCounts, now) {
+			return config.Account{}, false
+		}
 		p.inUse[target]++
 		p.bumpQueue(target)
 		return acc, true
 	}
 
-	return p.tryAcquire(exclude, filter)
+	return p.tryAcquire(exclude, filter, proxyCounts, now)
 }
 
-func (p *Pool) tryAcquire(exclude map[string]bool, filter AccountFilter) (config.Account, bool) {
+func (p *Pool) tryAcquire(exclude map[string]bool, filter AccountFilter, proxyCounts map[string]int, now time.Time) (config.Account, bool) {
+	var fallbackID string
+	var fallbackAcc config.Account
+	hasFallback := false
+
 	for i := 0; i < len(p.queue); i++ {
 		id := p.queue[i]
 		if exclude[id] || !p.canAcquireIDLocked(id) {
@@ -91,9 +110,28 @@ func (p *Pool) tryAcquire(exclude map[string]bool, filter AccountFilter) (config
 		if filter != nil && !filter(acc) {
 			continue
 		}
+		pid := EffectiveProxyID(acc)
+		if !p.canAcquireProxyLocked(pid, proxyCounts, now) {
+			continue
+		}
+		// Prefer accounts on an idle proxy first to avoid clustering requests
+		// on the same exit IP when maxInflightPerProxy > 1 or 0 (unlimited).
+		if pid != "" && proxyCounts[pid] > 0 {
+			if !hasFallback {
+				fallbackID = id
+				fallbackAcc = acc
+				hasFallback = true
+			}
+			continue
+		}
 		p.inUse[id]++
 		p.bumpQueue(id)
 		return acc, true
+	}
+	if hasFallback {
+		p.inUse[fallbackID]++
+		p.bumpQueue(fallbackID)
+		return fallbackAcc, true
 	}
 	return config.Account{}, false
 }

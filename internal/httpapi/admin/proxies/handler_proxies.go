@@ -12,6 +12,7 @@ import (
 	"ds2api/internal/config"
 	dsclient "ds2api/internal/deepseek/client"
 	adminshared "ds2api/internal/httpapi/admin/shared"
+	"ds2api/internal/netsafe"
 	"ds2api/internal/proxyrotate"
 )
 
@@ -197,6 +198,10 @@ func (h *Handler) testProxy(w http.ResponseWriter, r *http.Request) {
 		}
 	} else {
 		proxy = toProxy(req)
+		if err := netsafe.CheckHost(proxy.Host); err != nil {
+			writeJSON(w, http.StatusBadRequest, map[string]any{"detail": err.Error()})
+			return
+		}
 	}
 
 	result := proxyConnectivityTester(r.Context(), proxy)

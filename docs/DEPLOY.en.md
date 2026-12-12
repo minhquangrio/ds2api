@@ -294,11 +294,18 @@ VERCEL_TEAM_ID=team_xxxxxxxxxxxx   # optional for personal accounts
 | Variable | Description | Default |
 | --- | --- | --- |
 | `DS2API_ACCOUNT_MAX_INFLIGHT` | Per-account inflight limit | `2` |
+| `DS2API_PROXY_MAX_INFLIGHT` | Per-proxy inflight limit across accounts sharing the same `proxy_id` (`0` = unlimited) | `1` |
+| `DS2API_GEMINI_PROXY_COOLDOWN_SECONDS` | Pool-wide cooldown seconds for a `proxy_id` after a Gemini `1095` throttle (`0` = off) | `8` |
+| `DS2API_GEMINI_PROXY_PACING_SECONDS` | Minimum spacing in seconds between Gemini requests sharing a `proxy_id` (including direct VPS IP, `0` = off) | `3` |
+| `DS2API_GEMINI_COOLDOWN_SECONDS` | Per-account cooldown seconds after a Gemini `1095` throttle | `20` |
 | `DS2API_ACCOUNT_MAX_QUEUE` | Waiting queue limit | `recommended_concurrency` |
 | `DS2API_GLOBAL_MAX_INFLIGHT` | Global inflight limit | `recommended_concurrency` |
 | `DS2API_ENV_WRITEBACK` | When `DS2API_CONFIG_JSON` is present, auto-write to `DS2API_CONFIG_PATH` and switch to file-backed mode after success (`1/true/yes/on`) | Disabled |
 | `DS2API_DEV_PACKET_CAPTURE` | Enable development packet capture; may save raw request/response content and should only be enabled in an isolated debugging environment | Disabled |
-| `DS2API_VERCEL_INTERNAL_SECRET` | Hybrid streaming internal auth | Falls back to `DS2API_ADMIN_KEY` |
+| `DS2API_VERCEL_INTERNAL_SECRET` | Hybrid streaming internal auth; falls back to `DS2API_ADMIN_KEY` when unset, and internal endpoints reject all requests when neither is set (no more default value) | None |
+| `DS2API_JWT_SECRET` | Dedicated signing secret for admin JWTs (random value ≥32 bytes recommended). When unset the HMAC key falls back to the admin password hash / `DS2API_ADMIN_KEY`, so set it explicitly in production | None |
+| `DS2API_CORS_ALLOWED_ORIGINS` | CORS origin allow-list (comma separated). When unset the request Origin is echoed (legacy behavior); the `null` origin is never allowed | None |
+| `DS2API_ALLOW_PRIVATE_UPSTREAM` | Allow external providers / rotating-proxy control endpoints to target loopback/private addresses (`1/true/yes/on`). Denied by default as SSRF protection | Disabled |
 | `DS2API_VERCEL_STREAM_LEASE_TTL_SECONDS` | Stream lease TTL | `900` |
 | `DS2API_RAW_STREAM_SAMPLE_ROOT` | Raw stream sample root for saving/reading samples | `tests/raw_stream_samples` |
 | `DS2API_STATIC_ADMIN_DIR` | WebUI static asset directory | `static/admin` |

@@ -83,5 +83,3 @@ def parse_quota_text(raw: str) -> dict:
     # A plan label alone is not a successful read; the caller keeps its cache.
     result["found"] = "weekly_used_pct" in result
     return result
-
-

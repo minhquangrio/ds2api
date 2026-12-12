@@ -294,11 +294,18 @@ VERCEL_TEAM_ID=team_xxxxxxxxxxxx   # 个人账号可留空
 | 变量 | 说明 | 默认值 |
 | --- | --- | --- |
 | `DS2API_ACCOUNT_MAX_INFLIGHT` | 每账号并发上限 | `2` |
+| `DS2API_PROXY_MAX_INFLIGHT` | 单代理并发上限（共享同一 `proxy_id` 的账号同时最多运行数，`0` 表示不限制） | `1` |
+| `DS2API_GEMINI_PROXY_COOLDOWN_SECONDS` | Gemini 触发 `1095` 限流后对应 `proxy_id` 的全池冷却秒数（`0` 表示关闭） | `8` |
+| `DS2API_GEMINI_PROXY_PACING_SECONDS` | 同一 `proxy_id`（含 Gemini 直连组）请求完成后的最小冷却间隔秒数（`0` 表示关闭） | `3` |
+| `DS2API_GEMINI_COOLDOWN_SECONDS` | Gemini 触发 `1095` 限流后单账号冷却秒数 | `20` |
 | `DS2API_ACCOUNT_MAX_QUEUE` | 等待队列上限 | `recommended_concurrency` |
 | `DS2API_GLOBAL_MAX_INFLIGHT` | 全局并发上限 | `recommended_concurrency` |
 | `DS2API_ENV_WRITEBACK` | 检测到 `DS2API_CONFIG_JSON` 时自动写入 `DS2API_CONFIG_PATH`，并在成功后转为文件模式（`1/true/yes/on`） | 关闭 |
 | `DS2API_DEV_PACKET_CAPTURE` | 是否启用开发抓包；可能保存原始请求/响应内容，仅应在隔离调试环境中显式开启 | 关闭 |
-| `DS2API_VERCEL_INTERNAL_SECRET` | 混合流式内部鉴权 | 回退用 `DS2API_ADMIN_KEY` |
+| `DS2API_VERCEL_INTERNAL_SECRET` | 混合流式内部鉴权；未设置时回退用 `DS2API_ADMIN_KEY`，两者都未设置则内部端点一律拒绝（不再有默认值） | 无 |
+| `DS2API_JWT_SECRET` | 管理台 JWT 独立签名密钥（建议 ≥32 字节随机值）。未设置时回退使用 admin password_hash / `DS2API_ADMIN_KEY`，因此生产环境应显式设置 | 无 |
+| `DS2API_CORS_ALLOWED_ORIGINS` | CORS 允许来源白名单（逗号分隔）。未设置时回显请求 Origin（保持旧行为）；`null` origin 永远不允许 | 无 |
+| `DS2API_ALLOW_PRIVATE_UPSTREAM` | 允许外部供应商 / 轮换代理控制端点指向回环/内网地址（`1/true/yes/on`）。默认拒绝以防 SSRF | 关闭 |
 | `DS2API_VERCEL_STREAM_LEASE_TTL_SECONDS` | 流式 lease TTL | `900` |
 | `DS2API_RAW_STREAM_SAMPLE_ROOT` | raw stream 样本保存/读取根目录 | `tests/raw_stream_samples` |
 | `DS2API_STATIC_ADMIN_DIR` | WebUI 静态资源目录 | `static/admin` |
@@ -315,6 +322,7 @@ VERCEL_TEAM_ID=team_xxxxxxxxxxxx   # 个人账号可留空
 
 - **自动删除会话模式** (`auto_delete.mode`)：支持 `none` / `single` / `all`，默认为 `none`。可通过 `PUT /admin/settings` 更新。
 - **每账号并发上限** (`account_max_inflight`)：环境变量已支持，但也可通过 Admin API 热更新。
+- **单代理并发上限** (`proxy_max_inflight`) 与 **Gemini 代理冷却秒数** (`gemini_proxy_cooldown_seconds`)：环境变量已支持，也可通过 Admin API / WebUI 热更新，用于避免多个共用同一静态代理的账号被同时并发调度。
 - **全局并发上限** (`global_max_inflight`)：同上。
 
 详细说明参见 [API.md](../API.md#admin-接口) 中 `/admin/settings` 部分。

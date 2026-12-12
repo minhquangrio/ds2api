@@ -34,6 +34,9 @@ type ConfigStore interface {
 	RuntimeAccountMaxQueue(defaultSize int) int
 	RuntimeGlobalMaxInflight(defaultSize int) int
 	RuntimeTokenRefreshIntervalHours() int
+	RuntimeProxyMaxInflight() int
+	RuntimeGeminiProxyCooldownSeconds() int
+	RuntimeGeminiProxyPacingSeconds() int
 	AutoDeleteMode() string
 	CurrentInputFileEnabled() bool
 	CurrentInputFileMinChars() int

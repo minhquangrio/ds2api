@@ -133,7 +133,12 @@ func loadConfigFromFile(path string) (Config, error) {
 	cfg.DropInvalidAccounts()
 	if strings.Contains(string(content), `"test_status"`) && !IsVercel() {
 		if b, err := json.MarshalIndent(cfg, "", "  "); err == nil {
-			_ = os.WriteFile(path, b, 0o644)
+			// Reuse the atomic 0600 writer: config.json carries account
+			// passwords and cookies, so a plain 0644 rewrite would expose them to
+			// every local user.
+			if writeErr := writeConfigBytes(path, b); writeErr != nil {
+				Logger.Warn("[config] rewrite after normalization failed", "path", path, "error", writeErr)
+			}
 		}
 	}
 	return cfg, nil

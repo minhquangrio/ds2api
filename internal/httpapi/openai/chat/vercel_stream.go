@@ -341,13 +341,13 @@ func isVercelStreamSwitchRequest(r *http.Request) bool {
 }
 
 func vercelInternalSecret() string {
+	// No literal fallback: a well-known default here would let any holder of a
+	// gateway API key call the internal stream endpoints and receive the pooled
+	// upstream token (see handleVercelStreamPrepare). Empty means "reject".
 	if v := strings.TrimSpace(os.Getenv("DS2API_VERCEL_INTERNAL_SECRET")); v != "" {
 		return v
 	}
-	if v := strings.TrimSpace(os.Getenv("DS2API_ADMIN_KEY")); v != "" {
-		return v
-	}
-	return "admin"
+	return strings.TrimSpace(os.Getenv("DS2API_ADMIN_KEY"))
 }
 
 func (h *Handler) holdStreamLease(a *auth.RequestAuth, stdReq promptcompat.StandardRequest, sessionID string) string {

@@ -50,6 +50,11 @@ func NewApp() (*App, error) {
 	if err != nil {
 		return nil, fmt.Errorf("load config: %w", err)
 	}
+	if config.IsVercel() &&
+		strings.TrimSpace(os.Getenv("DS2API_VERCEL_INTERNAL_SECRET")) == "" &&
+		strings.TrimSpace(os.Getenv("DS2API_ADMIN_KEY")) == "" {
+		config.Logger.Warn("[vercel] DS2API_VERCEL_INTERNAL_SECRET is not set; the internal stream endpoints (__stream_*) will reject every request until it is configured")
+	}
 	pool := account.NewPool(store)
 	var dsClient *dsclient.Client
 	resolver := auth.NewResolver(store, pool, func(ctx context.Context, acc config.Account) (string, error) {
@@ -93,6 +98,8 @@ func NewApp() (*App, error) {
 	r.Use(middleware.RealIP)
 	r.Use(filteredLogger())
 	r.Use(middleware.Recoverer)
+	r.Use(securityHeaders)
+	r.Use(adminNoStore)
 	r.Use(cors)
 	r.Use(requestbody.ValidateJSONUTF8)
 	r.Use(timeout(0))
@@ -180,16 +187,43 @@ func (f *filteredLogFormatter) NewLogEntry(r *http.Request) middleware.LogEntry 
 		}
 	}
 	if r != nil && r.URL != nil {
-		if redacted, changed := redactSensitiveQueryParams(r.URL); changed {
-			cloned := *r
-			clonedURL := *r.URL
-			clonedURL.RawQuery = redacted
+		cloned := *r
+		clonedURL := *r.URL
+		changed := false
+		if redactedPath, ok := redactAdminKeyPath(clonedURL.Path); ok {
+			clonedURL.Path = redactedPath
+			clonedURL.RawPath = ""
+			changed = true
+		}
+		if redactedQuery, ok := redactSensitiveQueryParams(&clonedURL); ok {
+			clonedURL.RawQuery = redactedQuery
+			changed = true
+		}
+		if changed {
 			cloned.URL = &clonedURL
 			cloned.RequestURI = clonedURL.RequestURI()
 			return f.base.NewLogEntry(&cloned)
 		}
 	}
 	return f.base.NewLogEntry(r)
+}
+
+// redactAdminKeyPath hides the plaintext API key that the admin key-management
+// routes carry as a path segment (PUT/DELETE /admin/keys/{key}). Without this,
+// every rename or delete of a gateway key writes a live credential into the
+// access log, the reverse-proxy log and any log shipper attached to stdout.
+func redactAdminKeyPath(path string) (string, bool) {
+	const prefix = "/admin/keys/"
+	if !strings.HasPrefix(path, prefix) {
+		return "", false
+	}
+	rest := strings.TrimPrefix(path, prefix)
+	if rest == "" || rest == "REDACTED" || strings.HasPrefix(rest, "REDACTED/") {
+		return "", false
+	}
+	parts := strings.SplitN(rest, "/", 2)
+	parts[0] = "REDACTED"
+	return prefix + strings.Join(parts, "/"), true
 }
 
 type noopLogEntry struct{}
@@ -294,6 +328,51 @@ var blockedCORSRequestHeaders = map[string]struct{}{
 	"x-ds2-internal-token": {},
 }
 
+// securityHeaders applies baseline browser hardening. The admin panel keeps a
+// long-lived bearer token in web storage, so it must never be frameable and its
+// responses must not be MIME-sniffed into something executable.
+func securityHeaders(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		h := w.Header()
+		h.Set("X-Content-Type-Options", "nosniff")
+		h.Set("X-Frame-Options", "DENY")
+		h.Set("Referrer-Policy", "no-referrer")
+		h.Set("Permissions-Policy", "camera=(), microphone=(), geolocation=()")
+		h.Set("Content-Security-Policy", "frame-ancestors 'none'")
+		if requestIsHTTPS(r) {
+			h.Set("Strict-Transport-Security", "max-age=31536000; includeSubDomains")
+		}
+		next.ServeHTTP(w, r)
+	})
+}
+
+func requestIsHTTPS(r *http.Request) bool {
+	if r == nil {
+		return false
+	}
+	if r.TLS != nil {
+		return true
+	}
+	return strings.EqualFold(strings.TrimSpace(r.Header.Get("X-Forwarded-Proto")), "https")
+}
+
+// adminNoStore keeps admin API payloads (which carry plaintext API keys,
+// account metadata and key previews) out of browser and intermediary caches.
+// Static admin assets set their own Cache-Control downstream and overwrite this.
+func adminNoStore(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r != nil && r.URL != nil && isAdminPath(r.URL.Path) {
+			w.Header().Set("Cache-Control", "no-store, must-revalidate")
+			w.Header().Set("Pragma", "no-cache")
+		}
+		next.ServeHTTP(w, r)
+	})
+}
+
+func isAdminPath(path string) bool {
+	return path == "/admin" || strings.HasPrefix(path, "/admin/")
+}
+
 func cors(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		setCORSHeaders(w, r)
@@ -305,10 +384,16 @@ func cors(next http.Handler) http.Handler {
 	})
 }
 
+// setCORSHeaders mirrors the caller's Origin (the API is used from native
+// clients and browser front-ends alike). DS2API_CORS_ALLOWED_ORIGINS can pin an
+// explicit allow-list for deployments that do not want open CORS, and the
+// always-opaque "null" origin is never echoed.
 func setCORSHeaders(w http.ResponseWriter, r *http.Request) {
 	origin := strings.TrimSpace(r.Header.Get("Origin"))
 	if origin == "" {
 		w.Header().Set("Access-Control-Allow-Origin", "*")
+	} else if !corsOriginAllowed(origin) {
+		return
 	} else {
 		w.Header().Set("Access-Control-Allow-Origin", origin)
 		addVaryHeaderToken(w.Header(), "Origin")
@@ -321,6 +406,22 @@ func setCORSHeaders(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Access-Control-Allow-Private-Network", "true")
 		addVaryHeaderToken(w.Header(), "Access-Control-Request-Private-Network")
 	}
+}
+
+func corsOriginAllowed(origin string) bool {
+	if origin == "" || strings.EqualFold(origin, "null") {
+		return false
+	}
+	allowed := strings.TrimSpace(os.Getenv("DS2API_CORS_ALLOWED_ORIGINS"))
+	if allowed == "" {
+		return true
+	}
+	for _, candidate := range strings.Split(allowed, ",") {
+		if strings.EqualFold(strings.TrimSpace(candidate), origin) {
+			return true
+		}
+	}
+	return false
 }
 
 func buildCORSAllowHeaders(r *http.Request) string {
@@ -425,7 +526,10 @@ func addVaryHeaderToken(h http.Header, token string) {
 }
 
 func WriteUnhandledError(w http.ResponseWriter, err error) {
+	// Log the detail, never the wire: error strings from config loading can
+	// contain absolute paths, env names and upstream URLs.
+	config.Logger.Error("[server] unhandled error", "error", err)
 	w.Header().Set("Content-Type", "application/json")
 	w.WriteHeader(http.StatusInternalServerError)
-	_ = json.NewEncoder(w).Encode(map[string]any{"error": map[string]any{"type": "api_error", "message": "Internal Server Error", "detail": err.Error()}})
+	_ = json.NewEncoder(w).Encode(map[string]any{"error": map[string]any{"type": "api_error", "message": "Internal Server Error"}})
 }

@@ -59,11 +59,11 @@ func TestVercelInternalSecret(t *testing.T) {
 		}
 	})
 
-	t.Run("default admin when env missing", func(t *testing.T) {
+	t.Run("no default admin fallback", func(t *testing.T) {
 		t.Setenv("DS2API_VERCEL_INTERNAL_SECRET", "")
 		t.Setenv("DS2API_ADMIN_KEY", "")
-		if got := vercelInternalSecret(); got != "admin" {
-			t.Fatalf("expected default admin fallback, got %q", got)
+		if got := vercelInternalSecret(); got != "" {
+			t.Fatalf("expected empty secret so internal endpoints fail closed, got %q", got)
 		}
 	})
 }

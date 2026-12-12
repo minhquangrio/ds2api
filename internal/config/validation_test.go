@@ -44,6 +44,26 @@ func TestValidateConfigRejectsInvalidValues(t *testing.T) {
 			cfg:  Config{CurrentInputFile: CurrentInputFileConfig{MinChars: -1}},
 			want: "current_input_file.min_chars",
 		},
+		{
+			name: "runtime proxy max inflight negative",
+			cfg:  Config{Runtime: RuntimeConfig{ProxyMaxInflight: intPtr(-1)}},
+			want: "runtime.proxy_max_inflight",
+		},
+		{
+			name: "runtime gemini proxy cooldown negative",
+			cfg:  Config{Runtime: RuntimeConfig{GeminiProxyCooldownSeconds: intPtr(-1)}},
+			want: "runtime.gemini_proxy_cooldown_seconds",
+		},
+		{
+			name: "runtime gemini proxy pacing negative",
+			cfg:  Config{Runtime: RuntimeConfig{GeminiProxyPacingSeconds: intPtr(-1)}},
+			want: "runtime.gemini_proxy_pacing_seconds",
+		},
+		{
+			name: "runtime gemini proxy pacing above max",
+			cfg:  Config{Runtime: RuntimeConfig{GeminiProxyPacingSeconds: intPtr(61)}},
+			want: "runtime.gemini_proxy_pacing_seconds",
+		},
 	}
 
 	for _, tc := range tests {
@@ -58,6 +78,8 @@ func TestValidateConfigRejectsInvalidValues(t *testing.T) {
 		})
 	}
 }
+
+func intPtr(v int) *int { return &v }
 
 func TestValidateConfigAcceptsLegacyAutoDeleteSessions(t *testing.T) {
 	if err := ValidateConfig(Config{AutoDelete: AutoDeleteConfig{Sessions: true}}); err != nil {

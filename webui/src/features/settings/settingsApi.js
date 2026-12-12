@@ -22,11 +22,11 @@ export async function putSettings(apiFetch, payload) {
     return { res, data }
 }
 
-export async function postPassword(apiFetch, newPassword) {
+export async function postPassword(apiFetch, currentPassword, newPassword) {
     const res = await apiFetch('/admin/settings/password', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ new_password: newPassword }),
+        body: JSON.stringify({ current_password: currentPassword, new_password: newPassword }),
     })
     const data = await res.json()
     return { res, data }

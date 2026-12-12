@@ -172,6 +172,21 @@ func ValidateRuntimeConfig(runtime RuntimeConfig) error {
 	if err := ValidateIntRange("runtime.token_refresh_interval_hours", runtime.TokenRefreshIntervalHours, 1, 720, false); err != nil {
 		return err
 	}
+	if runtime.ProxyMaxInflight != nil {
+		if err := ValidateIntRange("runtime.proxy_max_inflight", *runtime.ProxyMaxInflight, 0, 256, true); err != nil {
+			return err
+		}
+	}
+	if runtime.GeminiProxyCooldownSeconds != nil {
+		if err := ValidateIntRange("runtime.gemini_proxy_cooldown_seconds", *runtime.GeminiProxyCooldownSeconds, 0, 86400, true); err != nil {
+			return err
+		}
+	}
+	if runtime.GeminiProxyPacingSeconds != nil {
+		if err := ValidateIntRange("runtime.gemini_proxy_pacing_seconds", *runtime.GeminiProxyPacingSeconds, 0, 60, true); err != nil {
+			return err
+		}
+	}
 	if runtime.AccountMaxInflight > 0 && runtime.GlobalMaxInflight > 0 && runtime.GlobalMaxInflight < runtime.AccountMaxInflight {
 		return fmt.Errorf("runtime.global_max_inflight must be >= runtime.account_max_inflight")
 	}

@@ -21,6 +21,9 @@ export function useAdminAuth({ isProduction, location, t }) {
         localStorage.removeItem('ds2api_token_expires')
         sessionStorage.removeItem('ds2api_token')
         sessionStorage.removeItem('ds2api_token_expires')
+        // The env-backed config draft holds plaintext gateway API keys; leaving
+        // it behind would keep live credentials in the browser after logout.
+        localStorage.removeItem('ds2api_env_config_draft_v1')
     }, [])
 
     const handleLogin = useCallback((newToken) => {
@@ -48,7 +51,9 @@ export function useAdminAuth({ isProduction, location, t }) {
                         handleLogout()
                     }
                 } catch {
-                    setToken(storedToken)
+                    // Fail closed: an unverifiable token (network error, proxy
+                    // error) must not be treated as an authenticated session.
+                    handleLogout()
                 }
             }
             setAuthChecking(false)

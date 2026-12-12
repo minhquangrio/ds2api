@@ -55,6 +55,18 @@ func (h *Handler) updateSettings(w http.ResponseWriter, r *http.Request) {
 			if runtimeCfg.TokenRefreshIntervalHours > 0 {
 				c.Runtime.TokenRefreshIntervalHours = runtimeCfg.TokenRefreshIntervalHours
 			}
+			if runtimeCfg.ProxyMaxInflight != nil {
+				v := *runtimeCfg.ProxyMaxInflight
+				c.Runtime.ProxyMaxInflight = &v
+			}
+			if runtimeCfg.GeminiProxyCooldownSeconds != nil {
+				v := *runtimeCfg.GeminiProxyCooldownSeconds
+				c.Runtime.GeminiProxyCooldownSeconds = &v
+			}
+			if runtimeCfg.GeminiProxyPacingSeconds != nil {
+				v := *runtimeCfg.GeminiProxyPacingSeconds
+				c.Runtime.GeminiProxyPacingSeconds = &v
+			}
 		}
 		if responsesCfg != nil && responsesCfg.StoreTTLSeconds > 0 {
 			c.Responses.StoreTTLSeconds = responsesCfg.StoreTTLSeconds
@@ -117,6 +129,22 @@ func (h *Handler) updateSettingsPassword(w http.ResponseWriter, r *http.Request)
 	var req map[string]any
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
 		writeJSON(w, http.StatusBadRequest, map[string]any{"detail": "invalid json"})
+		return
+	}
+	// Changing the admin credential is the one operation that must prove the
+	// current one: without this check a leaked admin JWT (XSS, stolen browser
+	// storage) silently installs an attacker-chosen password and, because the
+	// password hash doubles as the JWT HMAC secret, permanent control.
+	currentPassword := strings.TrimSpace(fieldString(req, "current_password"))
+	if currentPassword == "" {
+		currentPassword = strings.TrimSpace(fieldString(req, "old_password"))
+	}
+	if currentPassword == "" {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"detail": "current_password is required to change the admin password"})
+		return
+	}
+	if !authn.VerifyAdminCredential(currentPassword, h.Store) {
+		writeJSON(w, http.StatusUnauthorized, map[string]any{"detail": "current password is incorrect"})
 		return
 	}
 	newPassword := strings.TrimSpace(fieldString(req, "new_password"))

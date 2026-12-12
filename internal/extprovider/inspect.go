@@ -154,6 +154,12 @@ func messageHasText(msg map[string]any) bool {
 }
 
 func InspectModel(ctx context.Context, baseURL, token string, existingModel ProviderModel) ProviderModel {
+	if err := ValidateStoredBaseURL(baseURL); err != nil {
+		existingModel.InspectStatus = "error"
+		existingModel.InspectError = err.Error()
+		existingModel.LastInspectAt = time.Now().Unix()
+		return existingModel
+	}
 	client := &http.Client{Timeout: inspectTimeout}
 	modelID := existingModel.ID
 
@@ -256,6 +262,9 @@ func InspectModel(ctx context.Context, baseURL, token string, existingModel Prov
 func InspectProvider(ctx context.Context, p *Provider) error {
 	if p == nil {
 		return nil
+	}
+	if err := ValidateStoredBaseURL(p.BaseURL); err != nil {
+		return err
 	}
 
 	models := p.Models

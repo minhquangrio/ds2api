@@ -231,6 +231,9 @@ func growth(next, sent string) string {
 	for n < len(next) && n < len(sent) && next[n] == sent[n] {
 		n++
 	}
+	if n >= len(next) {
+		return ""
+	}
 	// Never split a multi-byte rune: distinct runes can share leading bytes.
 	for n > 0 && !utf8.RuneStart(next[n]) {
 		n--

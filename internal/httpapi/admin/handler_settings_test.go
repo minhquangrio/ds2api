@@ -590,7 +590,7 @@ func TestUpdateSettingsPasswordInvalidatesOldJWT(t *testing.T) {
 		t.Fatalf("verify before update failed: %v", err)
 	}
 
-	body := map[string]any{"new_password": "new-password"}
+	body := map[string]any{"current_password": "old-password", "new_password": "new-password"}
 	b, _ := json.Marshal(body)
 	req := httptest.NewRequest(http.MethodPost, "/admin/settings/password", bytes.NewReader(b))
 	rec := httptest.NewRecorder()
@@ -604,6 +604,32 @@ func TestUpdateSettingsPasswordInvalidatesOldJWT(t *testing.T) {
 	}
 	if !authn.VerifyAdminCredential("new-password", h.Store) {
 		t.Fatal("expected new password credential to be accepted")
+	}
+}
+
+func TestUpdateSettingsPasswordRequiresCurrentCredential(t *testing.T) {
+	hash := authn.HashAdminPassword("old-password")
+	h := newAdminTestHandler(t, `{"admin":{"password_hash":"`+hash+`"}}`)
+
+	missing := httptest.NewRecorder()
+	h.updateSettingsPassword(missing, httptest.NewRequest(http.MethodPost, "/admin/settings/password",
+		bytes.NewReader([]byte(`{"new_password":"attacker"}`))))
+	if missing.Code != http.StatusBadRequest {
+		t.Fatalf("expected 400 without current_password, got %d body=%s", missing.Code, missing.Body.String())
+	}
+
+	wrong := httptest.NewRecorder()
+	h.updateSettingsPassword(wrong, httptest.NewRequest(http.MethodPost, "/admin/settings/password",
+		bytes.NewReader([]byte(`{"current_password":"guessed","new_password":"attacker"}`))))
+	if wrong.Code != http.StatusUnauthorized {
+		t.Fatalf("expected 401 with wrong current_password, got %d", wrong.Code)
+	}
+
+	if authn.VerifyAdminCredential("attacker", h.Store) {
+		t.Fatal("password must not have changed without re-auth")
+	}
+	if !authn.VerifyAdminCredential("old-password", h.Store) {
+		t.Fatal("old password must still be valid after failed attempts")
 	}
 }
 
@@ -656,6 +682,51 @@ func TestConfigImportMergeAndReplace(t *testing.T) {
 	}
 	if got := len(h.Store.Accounts()); got != 0 {
 		t.Fatalf("accounts after replace=%d want=0", got)
+	}
+}
+
+// TestConfigImportCannotOverwriteAdminCredential locks the H-3/M-7 fix: neither
+// merge nor replace may change the admin credential, so one leaked admin token
+// cannot install a known password or wipe the credential and lock everyone out.
+func TestConfigImportCannotOverwriteAdminCredential(t *testing.T) {
+	originalHash := authn.HashAdminPassword("original")
+	h := newAdminTestHandler(t, `{"admin":{"password_hash":"`+originalHash+`"}}`)
+
+	override := map[string]any{
+		"mode": "merge",
+		"config": map[string]any{
+			"admin": map[string]any{
+				"password_hash":        authn.HashAdminPassword("attacker"),
+				"jwt_valid_after_unix": int64(1),
+				"jwt_expire_hours":     24,
+			},
+		},
+	}
+	overrideBytes, _ := json.Marshal(override)
+	overrideRec := httptest.NewRecorder()
+	h.configImport(overrideRec, httptest.NewRequest(http.MethodPost, "/admin/config/import?mode=merge", bytes.NewReader(overrideBytes)))
+	if overrideRec.Code != http.StatusOK {
+		t.Fatalf("merge status=%d body=%s", overrideRec.Code, overrideRec.Body.String())
+	}
+	if !authn.VerifyAdminCredential("original", h.Store) {
+		t.Fatal("merge import overwrote the admin credential")
+	}
+	if authn.VerifyAdminCredential("attacker", h.Store) {
+		t.Fatal("merge import installed an attacker credential")
+	}
+	if got := h.Store.Snapshot().Admin.JWTValidAfterUnix; got != 0 {
+		t.Fatalf("merge import reset jwt_valid_after_unix to %d", got)
+	}
+
+	replace := map[string]any{"mode": "replace", "config": map[string]any{"keys": []any{"k1"}}}
+	replaceBytes, _ := json.Marshal(replace)
+	replaceRec := httptest.NewRecorder()
+	h.configImport(replaceRec, httptest.NewRequest(http.MethodPost, "/admin/config/import?mode=replace", bytes.NewReader(replaceBytes)))
+	if replaceRec.Code != http.StatusOK {
+		t.Fatalf("replace status=%d body=%s", replaceRec.Code, replaceRec.Body.String())
+	}
+	if !authn.VerifyAdminCredential("original", h.Store) {
+		t.Fatal("replace import wiped or replaced the admin credential")
 	}
 }
 
@@ -900,5 +971,47 @@ func TestUpdateConfigDedupesMobileAliases(t *testing.T) {
 	}
 	if accounts[0].Identifier() != "+8613800138000" {
 		t.Fatalf("unexpected identifier: %q", accounts[0].Identifier())
+	}
+}
+
+func TestSettingsRuntimeProxyLimitsRoundTripAndZeroOverride(t *testing.T) {
+	h := newAdminTestHandler(t, `{"keys":["k1"]}`)
+
+	// Default before update: proxy_max_inflight=1, gemini_proxy_cooldown_seconds=8, gemini_proxy_pacing_seconds=3.
+	readReq := httptest.NewRequest(http.MethodGet, "/admin/settings", nil)
+	readRec := httptest.NewRecorder()
+	h.getSettings(readRec, readReq)
+	if readRec.Code != http.StatusOK {
+		t.Fatalf("getSettings status=%d body=%s", readRec.Code, readRec.Body.String())
+	}
+	var readResp map[string]any
+	if err := json.Unmarshal(readRec.Body.Bytes(), &readResp); err != nil {
+		t.Fatalf("decode getSettings: %v", err)
+	}
+	rtMap := readResp["runtime"].(map[string]any)
+	if rtMap["proxy_max_inflight"] != float64(1) || rtMap["gemini_proxy_cooldown_seconds"] != float64(8) || rtMap["gemini_proxy_pacing_seconds"] != float64(3) {
+		t.Fatalf("unexpected default proxy runtime settings: %v", rtMap)
+	}
+
+	// Update all three to explicit 0 (unlimited / disabled) and verify hot-reload.
+	updateBody, _ := json.Marshal(map[string]any{
+		"runtime": map[string]any{
+			"proxy_max_inflight":            0,
+			"gemini_proxy_cooldown_seconds": 0,
+			"gemini_proxy_pacing_seconds":   0,
+		},
+	})
+	putReq := httptest.NewRequest(http.MethodPut, "/admin/settings", bytes.NewReader(updateBody))
+	putRec := httptest.NewRecorder()
+	h.updateSettings(putRec, putReq)
+	if putRec.Code != http.StatusOK {
+		t.Fatalf("updateSettings status=%d body=%s", putRec.Code, putRec.Body.String())
+	}
+	if h.Store.RuntimeProxyMaxInflight() != 0 || h.Store.RuntimeGeminiProxyCooldownSeconds() != 0 || h.Store.RuntimeGeminiProxyPacingSeconds() != 0 {
+		t.Fatalf("expected explicit 0 values, got proxy=%d cooldown=%d pacing=%d",
+			h.Store.RuntimeProxyMaxInflight(), h.Store.RuntimeGeminiProxyCooldownSeconds(), h.Store.RuntimeGeminiProxyPacingSeconds())
+	}
+	if got := h.Pool.Status()["max_inflight_per_proxy"]; got != 0 {
+		t.Fatalf("expected pool hot-reloaded max_inflight_per_proxy=0, got %#v", got)
 	}
 }

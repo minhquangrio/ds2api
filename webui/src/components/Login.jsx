@@ -9,7 +9,10 @@ export default function Login({ onLogin, onMessage }) {
     const { t } = useI18n()
     const [adminKey, setAdminKey] = useState('')
     const [loading, setLoading] = useState(false)
-    const [remember, setRemember] = useState(true)
+    // Default to sessionStorage: a JWT kept in localStorage survives restarts
+    // and is readable by any same-origin script, which turns a single XSS or a
+    // compromised dependency into a permanent admin takeover.
+    const [remember, setRemember] = useState(false)
 
     const handleLogin = async (e) => {
         e.preventDefault()
