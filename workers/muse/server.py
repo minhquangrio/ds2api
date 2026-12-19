@@ -39,6 +39,19 @@ logger = logging.getLogger("muse_worker.server")
 __all__ = ["create_app", "main", "DRIVER_KEY", "SECRET_KEY", "STORE_KEY", "check_auth"]
 
 
+def _build_driver(name: str) -> MuseDriver:
+    selected = (name or "").strip().lower()
+    if selected == "noise":
+        from .driver_noise import NoiseMuseDriver
+
+        return NoiseMuseDriver()
+    if selected == "mock":
+        return MockMuseDriver()
+    from .driver_engine import EngineMuseDriver
+
+    return EngineMuseDriver()
+
+
 def create_app(
     driver: Optional[MuseDriver] = None,
     secret: Optional[str] = None,
@@ -46,8 +59,7 @@ def create_app(
 ) -> web.Application:
     app = web.Application()
     if driver is None:
-        from .driver_engine import EngineMuseDriver
-        driver = EngineMuseDriver()
+        driver = _build_driver(os.getenv("MUSE_WORKER_DRIVER", "engine"))
     if store is None:
         store = JobRegistry()
         store.blobs.purge_expired()
@@ -227,12 +239,12 @@ def main() -> None:
     parser = argparse.ArgumentParser(description="DS2API Muse Worker")
     parser.add_argument("--host", default="127.0.0.1", help="Host to bind")
     parser.add_argument("--port", type=int, default=8765, help="Port to listen on")
-    default_driver = os.getenv("MUSE_WORKER_DRIVER", "engine")
+    default_driver = os.getenv("MUSE_WORKER_DRIVER", "noise")
     parser.add_argument(
         "--driver",
-        choices=["mock", "engine"],
+        choices=["noise", "engine", "mock"],
         default=default_driver,
-        help="Driver implementation to use (default: engine; mock is for offline tests)",
+        help="Driver implementation to use (default: noise; engine uses Playwright, mock is offline)",
     )
     parser.add_argument(
         "--secret",
@@ -242,12 +254,7 @@ def main() -> None:
     args = parser.parse_args()
 
     logging.basicConfig(level=logging.INFO)
-    if args.driver == "engine":
-        from .driver_engine import EngineMuseDriver
-
-        driver: MuseDriver = EngineMuseDriver()
-    else:
-        driver = MockMuseDriver()
+    driver = _build_driver(args.driver)
 
     app = create_app(driver=driver, secret=args.secret)
     web.run_app(app, host=args.host, port=args.port, handler_cancellation=True)

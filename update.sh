@@ -230,7 +230,7 @@ if [ -d "workers/muse" ]; then
         echo -e "  ${GREEN}✓${NC} Systemd: Đã khởi động lại dịch vụ Muse Worker (cổng 8765)!"
     elif [ -d ".venv-muse" ]; then
         pkill -f "workers.muse.server" 2>/dev/null || true
-        nohup .venv-muse/bin/python -m workers.muse.server --driver engine --host 127.0.0.1 --port 8765 > muse_worker.log 2>&1 &
+        nohup .venv-muse/bin/python -m workers.muse.server --driver "${MUSE_WORKER_DRIVER:-noise}" --host 127.0.0.1 --port 8765 > muse_worker.log 2>&1 &
         echo -e "  ${GREEN}✓${NC} Đã khởi động lại Muse Worker ở chế độ nền (cổng 8765)!"
     fi
 fi

@@ -1,11 +1,30 @@
 # Muse worker
 
 The worker executes Muse text chat, image generation, reference-image edits and
-video jobs through Playwright. DS2API owns prompt normalization, tool parsing,
-history, usage, auth/quota and account switching. Engine is the default; `mock`
-is an explicit offline test option.
+video jobs. DS2API owns prompt normalization, tool parsing, history, usage,
+auth/quota and account switching.
+
+Three drivers are available:
+
+- `noise` (default CLI driver): pure-network transport using `curl_cffi` TLS
+  impersonation + WebSocket `Noise_XX_25519_AESGCM_SHA256` RPC directly against
+  the Hatch backend — **no Chromium/Playwright runtime required**.
+- `engine`: Playwright/Chromium browser automation driver (also supports
+  DOM-based `Settings → Usage` quota reading).
+- `mock`: explicit offline test driver.
 
 ## Local setup (from the repository root)
+
+### Option A: No-Chrome setup (`noise` driver, recommended)
+
+```powershell
+python -m venv .venv-muse
+.venv-muse\Scripts\python -m pip install -r workers/muse/requirements-noise.txt
+$env:MUSE_WORKER_SECRET = "replace-with-service-secret"
+.venv-muse\Scripts\python -m workers.muse.server --driver noise
+```
+
+### Option B: Full setup (including Playwright/Chromium `engine` driver)
 
 ```powershell
 python -m venv .venv-muse
