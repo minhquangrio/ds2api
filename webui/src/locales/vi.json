@@ -480,6 +480,8 @@
             "pro": "v4 Pro (mặc định bật suy luận)",
             "flashSearch": "v4 Flash (kèm tìm kiếm web)",
             "vision": "v4 Vision (mặc định bật suy luận)",
+            "museImage": "Muse Image (tạo & sửa ảnh qua /v1/images)",
+            "museVideo": "Muse Video (tạo video qua /v1/videos)",
             "generic": "Mô hình tương thích",
             "noThinking": "bắt buộc tắt suy luận"
         },
@@ -510,6 +512,10 @@
         "statusError": "Lỗi",
         "reasoningTrace": "Chuỗi suy luận (Reasoning Trace)",
         "generating": "Đang tạo phản hồi...",
+        "mediaProgress": "Đang xử lý {stage} ({progress}%)...",
+        "mediaImageHint": "Đang dùng API Tạo/Sửa ảnh (/v1/images/*). Đính kèm ảnh để sửa ảnh.",
+        "mediaVideoHint": "Đang dùng API Tạo video (/v1/videos). Có thể đính kèm ảnh tham chiếu.",
+        "downloadMedia": "Tải xuống",
         "enterMessage": "Nhập tin nhắn...",
         "adminConsoleLabel": "Bảng quản trị DeepSeek"
     },

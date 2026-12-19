@@ -1,6 +1,7 @@
 import { useCallback } from 'react'
 
 import { getAttachedFileAccountIds } from './fileAccountBinding'
+import { extractApiErrorMessage, getModelKind, runImageTest, runVideoTest } from './mediaTesterClient'
 
 export function useChatStreamClient({
     t,
@@ -17,6 +18,7 @@ export function useChatStreamClient({
     setResponse,
     setStreamingContent,
     setStreamingThinking,
+    setMediaProgress,
 }) {
     const stopGeneration = useCallback(() => {
         if (abortControllerRef.current) {
@@ -27,27 +29,10 @@ export function useChatStreamClient({
         setIsStreaming(false)
     }, [abortControllerRef, setIsStreaming, setLoading])
 
-    const extractErrorMessage = useCallback(async (res) => {
-        let raw = ''
-        try {
-            raw = await res.text()
-        } catch {
-            return t('apiTester.requestFailed')
-        }
-        if (!raw) {
-            return t('apiTester.requestFailed')
-        }
-        try {
-            const data = JSON.parse(raw)
-            const fromErrorObject = data?.error?.message
-            const fromErrorString = typeof data?.error === 'string' ? data.error : ''
-            const detail = typeof data?.detail === 'string' ? data.detail : ''
-            const msg = typeof data?.message === 'string' ? data.message : ''
-            return fromErrorObject || fromErrorString || detail || msg || t('apiTester.requestFailed')
-        } catch {
-            return raw.length > 240 ? `${raw.slice(0, 240)}...` : raw
-        }
-    }, [t])
+    const extractErrorMessage = useCallback(
+        (res) => extractApiErrorMessage(res, t('apiTester.requestFailed')),
+        [t]
+    )
 
     const resolveAttachmentAccount = useCallback(() => {
         const ids = getAttachedFileAccountIds(attachedFiles)
@@ -92,16 +77,60 @@ export function useChatStreamClient({
         }
 
         const startedAt = Date.now()
+        const modelKind = getModelKind(model)
         setLoading(true)
-        setIsStreaming(true)
-        setResponse(null)
+        setIsStreaming(modelKind === 'chat')
+        setResponse((prev) => {
+            if (prev?.media?.videoUrl) {
+                URL.revokeObjectURL(prev.media.videoUrl)
+            }
+            return null
+        })
         setStreamingContent('')
         setStreamingThinking('')
+        setMediaProgress?.(null)
 
         abortControllerRef.current = new AbortController()
 
         try {
             const selectedAccountId = String(selectedAccount || '').trim()
+            const authHeaders = {
+                'Authorization': `Bearer ${effectiveKey}`,
+            }
+            if (selectedAccountId) {
+                authHeaders['X-Ds2-Target-Account'] = selectedAccountId
+            }
+
+            if (modelKind === 'image') {
+                const media = await runImageTest({
+                    model,
+                    prompt: message,
+                    attachedFiles,
+                    authHeaders,
+                    signal: abortControllerRef.current.signal,
+                    fallbackError: t('apiTester.requestFailed'),
+                    onProgress: (p) => setMediaProgress?.(p),
+                })
+                setResponse({ success: true, status_code: media.statusCode, media })
+                onMessage('success', t('apiTester.requestSuccess', { account: selectedAccountId || 'Auto', time: Math.max(0, Date.now() - startedAt) }))
+                return
+            }
+
+            if (modelKind === 'video') {
+                const media = await runVideoTest({
+                    model,
+                    prompt: message,
+                    attachedFiles,
+                    authHeaders,
+                    signal: abortControllerRef.current.signal,
+                    fallbackError: t('apiTester.requestFailed'),
+                    onProgress: (p) => setMediaProgress?.(p),
+                })
+                setResponse({ success: true, status_code: media.statusCode, media })
+                onMessage('success', t('apiTester.requestSuccess', { account: selectedAccountId || 'Auto', time: Math.max(0, Date.now() - startedAt) }))
+                return
+            }
+
             const attachmentBinding = resolveAttachmentAccount()
             if (attachmentBinding.error) {
                 setResponse({ success: false, error: attachmentBinding.error })
@@ -253,6 +282,7 @@ export function useChatStreamClient({
         } finally {
             setLoading(false)
             setIsStreaming(false)
+            setMediaProgress?.(null)
             abortControllerRef.current = null
         }
     }, [
@@ -268,6 +298,7 @@ export function useChatStreamClient({
         selectedAccount,
         setIsStreaming,
         setLoading,
+        setMediaProgress,
         setResponse,
         setStreamingContent,
         setStreamingThinking,

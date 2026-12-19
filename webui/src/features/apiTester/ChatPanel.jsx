@@ -1,4 +1,4 @@
-import { Bot, Loader2, Send, Square, User, Zap, Paperclip, X, FileIcon } from 'lucide-react'
+import { Bot, Download, Loader2, Send, Square, User, Zap, Paperclip, X, FileIcon } from 'lucide-react'
 import clsx from 'clsx'
 import { useRef, useState } from 'react'
 
@@ -14,12 +14,14 @@ export default function ChatPanel({
     effectiveKey,
     selectedAccount,
     model,
+    modelKind = 'chat',
     onMessage,
     response,
     isStreaming,
     loading,
     streamingThinking,
     streamingContent,
+    mediaProgress,
     onRunTest,
     onStopGeneration,
     hasAvailableModel,
@@ -33,6 +35,22 @@ export default function ChatPanel({
 
         if (!effectiveKey) {
             onMessage('error', t('apiTester.missingApiKey') || 'Missing API Key')
+            return
+        }
+
+        if (modelKind !== 'chat') {
+            const localItems = files.map((file, index) => ({
+                id: `local-${Date.now()}-${index}-${Math.random().toString(36).slice(2, 7)}`,
+                filename: file.name,
+                content_type: file.type,
+                rawFile: file,
+                previewUrl: file.type.startsWith('image/') ? URL.createObjectURL(file) : '',
+                isLocalMediaRef: true,
+            }))
+            setAttachedFiles(prev => [...prev, ...localItems])
+            if (fileInputRef.current) {
+                fileInputRef.current.value = ''
+            }
             return
         }
 
@@ -86,7 +104,13 @@ export default function ChatPanel({
     }
 
     const removeFile = (id) => {
-        setAttachedFiles(prev => prev.filter(f => f.id !== id))
+        setAttachedFiles(prev => {
+            const target = prev.find(f => f.id === id)
+            if (target?.previewUrl) {
+                URL.revokeObjectURL(target.previewUrl)
+            }
+            return prev.filter(f => f.id !== id)
+        })
     }
 
     const attachmentAccountIds = getAttachedFileAccountIds(attachedFiles)
@@ -105,7 +129,7 @@ export default function ChatPanel({
                     </div>
                 </div>
 
-                {(response || isStreaming) && (
+                {(response || isStreaming || loading) && (
                     <div className="flex gap-4 max-w-4xl mx-auto animate-in fade-in slide-in-from-bottom-2 duration-300">
                         <div className={clsx(
                             "w-8 h-8 rounded-lg flex items-center justify-center shrink-0 border border-border",
@@ -115,7 +139,7 @@ export default function ChatPanel({
                         </div>
                         <div className="space-y-3 flex-1 min-w-0">
                             <div className="flex items-center gap-2">
-                                <span className="font-semibold text-sm text-foreground">DeepSeek</span>
+                                <span className="font-semibold text-sm text-foreground">{modelKind === 'chat' ? 'DeepSeek' : (model || 'Muse')}</span>
                                 {response && (
                                     <span className={clsx(
                                         "text-[10px] px-1.5 py-0.5 rounded-sm border uppercase font-medium tracking-wider",
@@ -138,10 +162,66 @@ export default function ChatPanel({
                                 </div>
                             )}
 
+                            {response?.media?.images?.length > 0 && (
+                                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                                    {response.media.images.map((img, idx) => (
+                                        <div key={idx} className="rounded-xl border border-border bg-secondary/20 overflow-hidden">
+                                            <a href={img.src} target="_blank" rel="noreferrer" className="block bg-black/5">
+                                                <img
+                                                    src={img.src}
+                                                    alt={`Generated ${idx + 1}`}
+                                                    className="w-full max-h-[420px] object-contain"
+                                                />
+                                            </a>
+                                            <div className="flex items-center justify-between px-3 py-2 border-t border-border text-xs text-muted-foreground">
+                                                <span>{img.width && img.height ? `${img.width}×${img.height}` : img.contentType}</span>
+                                                <a
+                                                    href={img.src}
+                                                    download={img.filename}
+                                                    className="inline-flex items-center gap-1 text-primary hover:underline font-medium"
+                                                >
+                                                    <Download className="w-3.5 h-3.5" />
+                                                    <span>{t('apiTester.downloadMedia')}</span>
+                                                </a>
+                                            </div>
+                                        </div>
+                                    ))}
+                                </div>
+                            )}
+
+                            {response?.media?.videoUrl && (
+                                <div className="rounded-xl border border-border bg-secondary/20 overflow-hidden max-w-2xl">
+                                    <video
+                                        controls
+                                        playsInline
+                                        src={response.media.videoUrl}
+                                        className="w-full max-h-[460px] bg-black"
+                                    />
+                                    <div className="flex items-center justify-between px-3 py-2 border-t border-border text-xs text-muted-foreground">
+                                        <span>{response.media.videoMime}</span>
+                                        <a
+                                            href={response.media.videoUrl}
+                                            download={response.media.videoFilename}
+                                            className="inline-flex items-center gap-1 text-primary hover:underline font-medium"
+                                        >
+                                            <Download className="w-3.5 h-3.5" />
+                                            <span>{t('apiTester.downloadMedia')}</span>
+                                        </a>
+                                    </div>
+                                </div>
+                            )}
+
                             <div className="text-sm leading-7 text-foreground whitespace-pre-wrap">
                                 {response?.success === false
                                     ? <span className="text-destructive font-medium">{response.error || t('apiTester.requestFailed')}</span>
-                                    : (streamingContent || response?.choices?.[0]?.message?.content || (loading && <span className="text-muted-foreground italic">{t('apiTester.generating')}</span>))}
+                                    : (streamingContent || response?.choices?.[0]?.message?.content || (loading && (
+                                        <span className="text-muted-foreground italic inline-flex items-center gap-2">
+                                            <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                                            {mediaProgress
+                                                ? t('apiTester.mediaProgress', { stage: mediaProgress.stage, progress: mediaProgress.progress })
+                                                : t('apiTester.generating')}
+                                        </span>
+                                    )))}
                                 {isStreaming && <span className="inline-block w-1.5 h-4 bg-primary ml-1 align-middle animate-pulse" />}
                             </div>
                         </div>
@@ -181,7 +261,8 @@ export default function ChatPanel({
                         type="file"
                         className="hidden"
                         ref={fileInputRef}
-                        multiple
+                        accept={modelKind !== 'chat' ? 'image/*' : undefined}
+                        multiple={modelKind !== 'video'}
                         onChange={handleFileSelect}
                     />
                     <div className="absolute left-2 bottom-2 z-10">
@@ -213,8 +294,8 @@ export default function ChatPanel({
                         }}
                     />
                     <div className="absolute right-2 bottom-2 z-10">
-                        {loading && isStreaming ? (
-                            <button onClick={onStopGeneration} className="p-2 text-muted-foreground hover:text-destructive transition-colors">
+                        {loading ? (
+                            <button onClick={onStopGeneration} className="p-2 text-muted-foreground hover:text-destructive transition-colors" title="Stop">
                                 <Square className="w-4 h-4 fill-current" />
                             </button>
                         ) : (

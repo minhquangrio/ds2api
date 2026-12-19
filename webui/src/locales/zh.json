@@ -480,6 +480,8 @@
             "pro": "v4 Pro（默认开启思考）",
             "flashSearch": "v4 Flash（带搜索）",
             "vision": "v4 Vision（默认开启思考）",
+            "museImage": "Muse Image（通过 /v1/images 生成与编辑图片）",
+            "museVideo": "Muse Video（通过 /v1/videos 生成视频）",
             "generic": "兼容模型",
             "noThinking": "强制关闭思考"
         },
@@ -510,6 +512,10 @@
         "statusError": "错误",
         "reasoningTrace": "思维链过程",
         "generating": "正在生成响应...",
+        "mediaProgress": "正在处理 {stage} ({progress}%)...",
+        "mediaImageHint": "使用图片接口 (/v1/images/*)，附加参考图可进行图像编辑。",
+        "mediaVideoHint": "使用视频接口 (/v1/videos)，支持可选参考图。",
+        "downloadMedia": "下载",
         "enterMessage": "输入消息...",
         "adminConsoleLabel": "DeepSeek 管理员界面"
     },

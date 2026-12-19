@@ -2,6 +2,8 @@ import {
     ChevronDown,
     MessageSquare,
     Cpu,
+    Image as ImageIcon,
+    Video as VideoIcon,
     Search as SearchIcon,
     Terminal,
     Zap,
@@ -18,6 +20,7 @@ export default function ConfigPanel({
     setConfigExpanded,
     models,
     model,
+    modelKind = 'chat',
     setModel,
     modelsLoaded,
     streamingMode,
@@ -35,6 +38,8 @@ export default function ConfigPanel({
     const iconMap = {
         MessageSquare,
         Cpu,
+        ImageIcon,
+        VideoIcon,
         SearchIcon,
         Terminal,
         Zap,
@@ -121,26 +126,32 @@ export default function ConfigPanel({
                         )}
                     </div>
 
-                    <div className="space-y-2 shrink-0">
-                        <label className="text-[11px] font-semibold text-muted-foreground uppercase tracking-wider ml-0.5">{t('apiTester.streamMode')}</label>
-                        <button
-                            onClick={() => setStreamingMode(!streamingMode)}
-                            className={clsx(
-                                "w-full flex items-center justify-between px-3 py-2 rounded-lg border transition-all duration-200",
-                                streamingMode
-                                    ? "bg-primary/10 border-primary/50 text-foreground"
-                                    : "bg-background border-border text-muted-foreground hover:bg-muted/50"
-                            )}
-                        >
-                            <div className="flex items-center gap-2">
-                                <div className={clsx("p-1.5 rounded-md", streamingMode ? "bg-primary text-primary-foreground" : "bg-muted text-muted-foreground")}>
-                                    <Zap className="w-4 h-4" />
+                    {modelKind === 'chat' ? (
+                        <div className="space-y-2 shrink-0">
+                            <label className="text-[11px] font-semibold text-muted-foreground uppercase tracking-wider ml-0.5">{t('apiTester.streamMode')}</label>
+                            <button
+                                onClick={() => setStreamingMode(!streamingMode)}
+                                className={clsx(
+                                    "w-full flex items-center justify-between px-3 py-2 rounded-lg border transition-all duration-200",
+                                    streamingMode
+                                        ? "bg-primary/10 border-primary/50 text-foreground"
+                                        : "bg-background border-border text-muted-foreground hover:bg-muted/50"
+                                )}
+                            >
+                                <div className="flex items-center gap-2">
+                                    <div className={clsx("p-1.5 rounded-md", streamingMode ? "bg-primary text-primary-foreground" : "bg-muted text-muted-foreground")}>
+                                        <Zap className="w-4 h-4" />
+                                    </div>
+                                    <span className="text-sm font-medium">{t('apiTester.streamMode')}</span>
                                 </div>
-                                <span className="text-sm font-medium">{t('apiTester.streamMode')}</span>
-                            </div>
-                            {streamingMode ? <ToggleRight className="w-5 h-5 text-primary" /> : <ToggleLeft className="w-5 h-5 text-muted-foreground" />}
-                        </button>
-                    </div>
+                                {streamingMode ? <ToggleRight className="w-5 h-5 text-primary" /> : <ToggleLeft className="w-5 h-5 text-muted-foreground" />}
+                            </button>
+                        </div>
+                    ) : (
+                        <div className="rounded-lg border border-border bg-muted/20 p-3 text-[11px] text-muted-foreground leading-relaxed">
+                            {modelKind === 'image' ? t('apiTester.mediaImageHint') : t('apiTester.mediaVideoHint')}
+                        </div>
+                    )}
 
                     <div className="space-y-2 shrink-0">
                         <label className="text-[11px] font-semibold text-muted-foreground uppercase tracking-wider ml-0.5">{t('apiTester.accountSelector')}</label>

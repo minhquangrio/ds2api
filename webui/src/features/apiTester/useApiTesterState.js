@@ -10,6 +10,7 @@ export function useApiTesterState({ t }) {
     const [loading, setLoading] = useState(false)
     const [streamingContent, setStreamingContent] = useState('')
     const [streamingThinking, setStreamingThinking] = useState('')
+    const [mediaProgress, setMediaProgress] = useState(null)
     const [isStreaming, setIsStreaming] = useState(false)
     const [streamingMode, setStreamingMode] = useState(true)
     const [attachedFiles, setAttachedFiles] = useState([])
@@ -42,6 +43,8 @@ export function useApiTesterState({ t }) {
         setStreamingContent,
         streamingThinking,
         setStreamingThinking,
+        mediaProgress,
+        setMediaProgress,
         isStreaming,
         setIsStreaming,
         streamingMode,

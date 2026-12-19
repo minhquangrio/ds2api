@@ -480,6 +480,8 @@
             "pro": "v4 Pro (thinking on by default)",
             "flashSearch": "v4 Flash (with search)",
             "vision": "v4 Vision (thinking on by default)",
+            "museImage": "Muse Image (generation & edits via /v1/images)",
+            "museVideo": "Muse Video (generation via /v1/videos)",
             "generic": "Compatible model",
             "noThinking": "thinking forced off"
         },
@@ -510,6 +512,10 @@
         "statusError": "Error",
         "reasoningTrace": "Reasoning Trace",
         "generating": "Generating response...",
+        "mediaProgress": "Processing {stage} ({progress}%)...",
+        "mediaImageHint": "Uses the Images API (/v1/images/*). Attach reference image(s) to edit.",
+        "mediaVideoHint": "Uses the Videos API (/v1/videos). Optional reference image supported.",
+        "downloadMedia": "Download",
         "enterMessage": "Enter a message...",
         "adminConsoleLabel": "DeepSeek admin console"
     },

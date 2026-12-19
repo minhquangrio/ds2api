@@ -1,13 +1,18 @@
-import { useEffect, useMemo, useState } from 'react'
+import { useEffect, useMemo, useRef, useState } from 'react'
 import clsx from 'clsx'
 
 import { useI18n } from '../../i18n'
+import { getModelKind } from './mediaTesterClient'
 import { useApiTesterState } from './useApiTesterState'
 import { useChatStreamClient } from './useChatStreamClient'
 import ConfigPanel from './ConfigPanel'
 import ChatPanel from './ChatPanel'
 
 function describeModel(t, modelID) {
+    const kind = getModelKind(modelID)
+    if (kind === 'image') return t('apiTester.models.museImage')
+    if (kind === 'video') return t('apiTester.models.museVideo')
+
     const noThinking = modelID.endsWith('-nothinking')
 
     let description = t('apiTester.models.generic')
@@ -28,6 +33,26 @@ function describeModel(t, modelID) {
 }
 
 function decorateModel(t, modelID) {
+    const kind = getModelKind(modelID)
+    if (kind === 'image') {
+        return {
+            id: modelID,
+            name: modelID,
+            icon: 'ImageIcon',
+            desc: describeModel(t, modelID),
+            color: 'text-emerald-500',
+        }
+    }
+    if (kind === 'video') {
+        return {
+            id: modelID,
+            name: modelID,
+            icon: 'VideoIcon',
+            desc: describeModel(t, modelID),
+            color: 'text-rose-500',
+        }
+    }
+
     const isVision = modelID.includes('vision')
     const isSearch = modelID.includes('search')
     const isPro = modelID.includes('pro')
@@ -92,6 +117,8 @@ export default function ApiTesterContainer({ config, onMessage, authFetch }) {
         setStreamingContent,
         streamingThinking,
         setStreamingThinking,
+        mediaProgress,
+        setMediaProgress,
         isStreaming,
         setIsStreaming,
         streamingMode,
@@ -166,6 +193,20 @@ export default function ApiTesterContainer({ config, onMessage, authFetch }) {
         }
     }, [model, models, setModel])
 
+    const modelKind = getModelKind(model)
+    const prevKindRef = useRef(modelKind)
+    useEffect(() => {
+        if (prevKindRef.current !== modelKind) {
+            setAttachedFiles((prev) => {
+                for (const item of prev || []) {
+                    if (item?.previewUrl) URL.revokeObjectURL(item.previewUrl)
+                }
+                return []
+            })
+            prevKindRef.current = modelKind
+        }
+    }, [modelKind, setAttachedFiles])
+
     const { runTest, stopGeneration } = useChatStreamClient({
         t,
         onMessage,
@@ -181,6 +222,7 @@ export default function ApiTesterContainer({ config, onMessage, authFetch }) {
         setResponse,
         setStreamingContent,
         setStreamingThinking,
+        setMediaProgress,
     })
 
     return (
@@ -191,6 +233,7 @@ export default function ApiTesterContainer({ config, onMessage, authFetch }) {
                 setConfigExpanded={setConfigExpanded}
                 models={models}
                 model={model}
+                modelKind={modelKind}
                 setModel={setModel}
                 modelsLoaded={modelsLoaded}
                 streamingMode={streamingMode}
@@ -216,12 +259,14 @@ export default function ApiTesterContainer({ config, onMessage, authFetch }) {
                 effectiveKey={effectiveKey}
                 selectedAccount={selectedAccount}
                 model={model}
+                modelKind={modelKind}
                 onMessage={onMessage}
                 response={response}
                 isStreaming={isStreaming}
                 loading={loading}
                 streamingThinking={streamingThinking}
                 streamingContent={streamingContent}
+                mediaProgress={mediaProgress}
                 onRunTest={runTest}
                 onStopGeneration={stopGeneration}
                 hasAvailableModel={models.length > 0}
