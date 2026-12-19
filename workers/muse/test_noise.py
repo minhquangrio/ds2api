@@ -63,7 +63,8 @@ def test_validate_proxy_accepts_supported_and_rejects_bad() -> None:
     assert validate_proxy(None) is None
     assert validate_proxy("  ") is None
     assert validate_proxy("http://127.0.0.1:8080") == "http://127.0.0.1:8080"
-    assert validate_proxy("socks5://127.0.0.1:1080") == "socks5://127.0.0.1:1080"
+    assert validate_proxy("socks5://127.0.0.1:1080") == "socks5h://127.0.0.1:1080"
+    assert validate_proxy("socks5h://127.0.0.1:1080") == "socks5h://127.0.0.1:1080"
     with pytest.raises(DriverFailure) as exc:
         validate_proxy("ftp://127.0.0.1:21")
     assert exc.value.code == "proxy_error"

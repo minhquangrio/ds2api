@@ -10,7 +10,9 @@ from dataclasses import dataclass, replace
 from typing import Any
 from urllib.parse import urlencode, urlparse, urlsplit
 
+from curl_cffi.curl import CurlError
 from curl_cffi.requests import AsyncSession as BrowserAsyncSession
+from curl_cffi.requests.exceptions import ProxyError as CurlProxyError
 
 from .browser_session import DriverFailure
 
@@ -57,6 +59,10 @@ def validate_proxy(raw: str | None) -> str | None:
     parsed = urlsplit(text)
     if parsed.scheme not in {"http", "https", "socks5", "socks5h"} or not parsed.hostname or not parsed.port:
         raise DriverFailure("invalid account proxy configuration", "proxy_error", 502)
+    # Upgrade socks5:// -> socks5h:// so libcurl/python-socks resolve hostnames
+    # on the proxy side and avoid VPS IPv6 AAAA addresses rejected by IPv4 SOCKS5 proxies.
+    if parsed.scheme == "socks5":
+        return "socks5h://" + text[len("socks5://"):]
     return text
 
 
@@ -169,8 +175,17 @@ class MuseSessionAuth:
         except Exception:
             return raw
 
+    async def _request(self, method: str, url: str, **kwargs):
+        try:
+            return await self.browser.request(method, url, **kwargs)
+        except CurlProxyError as exc:
+            raise DriverFailure(f"Muse proxy connection failed: {exc}", "proxy_error", 502) from exc
+        except CurlError as exc:
+            raise DriverFailure(f"Muse HTTP transport failed: {exc}", "upstream_error", 502) from exc
+
     async def auth_check(self) -> dict[str, Any]:
-        resp = await self.browser.post(
+        resp = await self._request(
+            "POST",
             MUSE_BASE + "/api/auth/check",
             headers=self._api_headers(MUSE_BASE + "/thread/new"),
         )
@@ -189,7 +204,7 @@ class MuseSessionAuth:
         return data
 
     async def session_state(self) -> dict[str, Any]:
-        resp = await self.browser.get(MUSE_BASE + "/api/session", headers=self._api_headers())
+        resp = await self._request("GET", MUSE_BASE + "/api/session", headers=self._api_headers())
         if resp.status_code == 401:
             raise DriverFailure("Muse session expired or rejected", "session_expired", 401)
         if resp.status_code == 429:
@@ -200,7 +215,8 @@ class MuseSessionAuth:
         return data if isinstance(data, dict) else {}
 
     async def bootstrap_page(self) -> MuseBootstrap:
-        resp = await self.browser.get(
+        resp = await self._request(
+            "GET",
             MUSE_BASE + "/",
             headers={"Accept": "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8"},
             allow_redirects=True,
@@ -223,7 +239,8 @@ class MuseSessionAuth:
         )
 
     async def wake_vm(self, bootstrap: MuseBootstrap, retry_count: int = 0) -> dict[str, Any]:
-        resp = await self.browser.post(
+        resp = await self._request(
+            "POST",
             MUSE_BASE + "/api/hatch/vm/wake",
             json={
                 "vm_id": bootstrap.vm_id,
@@ -241,7 +258,8 @@ class MuseSessionAuth:
         return resp.json()
 
     async def refresh_hatch_token(self, bootstrap: MuseBootstrap) -> MuseBootstrap:
-        resp = await self.browser.post(
+        resp = await self._request(
+            "POST",
             MUSE_BASE + "/api/hatch/token",
             json={"vmAddress": bootstrap.gateway_url, "vmName": bootstrap.vm_name},
             headers=self._api_headers(),
