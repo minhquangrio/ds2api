@@ -20,7 +20,7 @@ from .mock_media import MOCK_VIDEO_BYTES, build_png_bytes
 from .noise_auth import MuseBootstrap, parse_noise_cookies, validate_proxy
 from .noise_crypto import CipherState, NoiseXXInitiator, hkdf_noise, make_message1_payload, nonce12
 from .noise_media import MediaRef, build_chat_items, extract_media_refs, normalize_gateway_path
-from .noise_transport import RpcResponse
+from .noise_transport import NoiseRpcError, RpcResponse
 from .noise_wire import (
     ApplicationRequest,
     ApplicationResponse,
@@ -332,3 +332,24 @@ def test_noise_driver_per_account_device_id_and_host_cookie() -> None:
     parsed = parse_noise_cookies("__Host-hatch_one_tap=abc; hatch_sess=xyz")
     host_cookie = next(c for c in parsed if c["name"] == "__Host-hatch_one_tap")
     assert host_cookie["domain"] == "muse.ai" and host_cookie["path"] == "/"
+
+
+@pytest.mark.asyncio
+async def test_noise_driver_waits_for_daemon_ping_ready() -> None:
+    driver = NoiseMuseDriver()
+    calls = 0
+
+    class _FlakyPingConn:
+        async def request(self, method: str, path: str, params=None, **kwargs):
+            nonlocal calls
+            calls += 1
+            if calls < 3:
+                raise NoiseRpcError("starting", status=502)
+            return RpcResponse(200, [], b'{"ok":true}')
+
+    async def fast_sleep(_sec: float) -> None:
+        return None
+
+    with patch("workers.muse.driver_noise.asyncio.sleep", side_effect=fast_sleep):
+        await driver._wait_daemon_ready(_FlakyPingConn())  # type: ignore[arg-type]
+    assert calls == 3

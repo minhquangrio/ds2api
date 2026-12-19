@@ -7,8 +7,7 @@ from typing import Any, AsyncIterator, List
 
 from .browser_session import DriverFailure
 from .noise_media import MediaRef, extract_media_refs
-from .noise_transport import CHAT_CAPABILITIES, HatchConnection
-from .protocol import ChatDeltaEvent
+from .noise_transport import CHAT_CAPABILITIES, HatchConnection, NoiseRpcError
 
 
 def subscribe_params(session_id: str) -> dict[str, Any]:
@@ -47,13 +46,29 @@ def extract_history_text(history: Any) -> str:
     return "\n\n".join(parts)
 
 
+async def _subscribe_thread(conn: HatchConnection, session_id: str) -> AsyncIterator[dict]:
+    """Subscribe to a newly started thread, retrying brief 404/502/503 startup races."""
+    params = subscribe_params(session_id)
+    for attempt in range(4):
+        yielded = False
+        try:
+            async for ev in conn.subscribe("POST", "/chat/subscribe", params):
+                yielded = True
+                yield ev
+            return
+        except NoiseRpcError as exc:
+            if yielded or exc.rpc_status not in {404, 502, 503} or attempt == 3:
+                raise
+            await asyncio.sleep(0.5)
+
+
 async def stream_chat_deltas(conn: HatchConnection, session_id: str) -> AsyncIterator[tuple[str, bool]]:
     """Yield `(text_delta, is_final_chunk)` pairs from `/chat/subscribe` + history fallback."""
     emitted_chunks: List[str] = []
     emitted_by_msg: dict[str, bool] = {}
     last_msg_id: str | None = None
 
-    async for ev in conn.subscribe("POST", "/chat/subscribe", subscribe_params(session_id)):
+    async for ev in _subscribe_thread(conn, session_id):
         ev_name = ev.get("event")
         pl = ev.get("payload") or {}
         if ev_name == "delta.text_append":
@@ -108,7 +123,7 @@ async def collect_media_refs(
     other_refs: List[MediaRef] = []
     task_completed = False
 
-    async for ev in conn.subscribe("POST", "/chat/subscribe", subscribe_params(session_id)):
+    async for ev in _subscribe_thread(conn, session_id):
         ev_name = ev.get("event")
         pl = ev.get("payload") or {}
         if ev_name == "delta.presentation" and pl.get("kind") == target_kind:

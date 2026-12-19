@@ -38,7 +38,7 @@ from .noise_media import (
     download_media_ref,
     read_image_dimensions,
 )
-from .noise_transport import CHAT_CAPABILITIES, HatchConnection
+from .noise_transport import CHAT_CAPABILITIES, HatchConnection, NoiseRpcError
 from .protocol import (
     AccountInfo,
     ChatCompletedEvent,
@@ -74,6 +74,25 @@ class NoiseMuseDriver(MuseDriver):
             self._blobs = current
         return current
 
+    async def _wait_daemon_ready(self, conn: HatchConnection, attempts: int = 12) -> None:
+        last_exc: Exception | None = None
+        for idx in range(attempts):
+            try:
+                resp = await conn.request("POST", "/api/ping", {}, timeout=10.0)
+                if resp.status < 400:
+                    return
+                if resp.status not in {502, 503, 504}:
+                    resp.raise_for_status()
+                last_exc = NoiseRpcError(f"Hatch ping returned HTTP {resp.status}", status=resp.status, body=resp.body)
+            except NoiseRpcError as exc:
+                if exc.rpc_status not in {502, 503, 504}:
+                    raise
+                last_exc = exc
+            if idx + 1 < attempts:
+                await asyncio.sleep(0.8)
+        if last_exc is not None:
+            raise last_exc
+
     @asynccontextmanager
     async def _hatch(self, account: AccountInfo, *, wake: bool = True):
         auth = MuseSessionAuth(account.cookies, proxy=account.proxy)
@@ -83,6 +102,8 @@ class NoiseMuseDriver(MuseDriver):
             conn = await HatchConnection.connect(
                 boot.websocket_url(), locale=boot.locale, proxy=auth.proxy
             )
+            if wake:
+                await self._wait_daemon_ready(conn)
             yield auth, boot, conn, MuseFilesystem(conn)
         finally:
             if conn is not None:
