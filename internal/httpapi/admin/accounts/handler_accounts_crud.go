@@ -13,6 +13,7 @@ import (
 	"ds2api/internal/config"
 	dsclient "ds2api/internal/deepseek/client"
 	"ds2api/internal/geminiweb"
+	"ds2api/internal/grok"
 	"ds2api/internal/muse"
 )
 
@@ -44,6 +45,7 @@ func (h *Handler) listAccounts(w http.ResponseWriter, r *http.Request) {
 	geminiCount := 0
 	codexCount := 0
 	museCount := 0
+	grokCount := 0
 	disabledCount := 0
 	issuesCount := 0
 
@@ -56,6 +58,8 @@ func (h *Handler) listAccounts(w http.ResponseWriter, r *http.Request) {
 			codexCount++
 		case "muse":
 			museCount++
+		case "grok":
+			grokCount++
 		default:
 			deepseekCount++
 		}
@@ -189,6 +193,7 @@ func (h *Handler) listAccounts(w http.ResponseWriter, r *http.Request) {
 			"has_token":       token != "",
 			"token_preview":   maskSecretPreview(token),
 			"provider":        acc.AccountProvider(),
+			"grok_tier":       acc.GrokTier,
 			"has_cookies":     strings.TrimSpace(acc.Cookies) != "",
 			"cookies_preview": maskSecretPreview(acc.Cookies),
 			"test_status":     testStatus,
@@ -212,6 +217,7 @@ func (h *Handler) listAccounts(w http.ResponseWriter, r *http.Request) {
 			"gemini":   geminiCount,
 			"codex":    codexCount,
 			"muse":     museCount,
+			"grok":     grokCount,
 			"disabled": disabledCount,
 			"issues":   issuesCount,
 		},
@@ -233,6 +239,16 @@ func (h *Handler) addAccount(w http.ResponseWriter, r *http.Request) {
 	if acc.IsMuse() && strings.TrimSpace(acc.Cookies) == "" {
 		writeJSON(w, http.StatusBadRequest, map[string]any{"detail": "Muse 账号必须配置 cookies (hatch_sess)"})
 		return
+	}
+	if acc.IsGrok() {
+		if strings.TrimSpace(acc.Cookies) == "" && strings.TrimSpace(acc.Token) == "" {
+			writeJSON(w, http.StatusBadRequest, map[string]any{"detail": "Grok 账号必须配置 SSO Token 或 Cookies"})
+			return
+		}
+		if strings.TrimSpace(acc.Cookies) == "" {
+			acc.Cookies = acc.Token
+		}
+		acc.GrokTier = config.NormalizeGrokTier(acc.GrokTier)
 	}
 	if acc.IsDeepSeek() && strings.TrimSpace(acc.Cookies) != "" {
 		if parsed, err := dsclient.ParseDeepSeekSession(acc.Cookies); err == nil {
@@ -262,7 +278,7 @@ func (h *Handler) addAccount(w http.ResponseWriter, r *http.Request) {
 			if mobileKey != "" && config.CanonicalMobileKey(a.Mobile) == mobileKey {
 				return fmt.Errorf("手机号已存在")
 			}
-			if (acc.IsGemini() || acc.IsDeepSeek() || acc.IsMuse()) && acc.Name != "" && a.Name == acc.Name && acc.Email == "" && acc.Mobile == "" {
+			if (acc.IsGemini() || acc.IsDeepSeek() || acc.IsMuse() || acc.IsGrok()) && acc.Name != "" && a.Name == acc.Name && acc.Email == "" && acc.Mobile == "" {
 				return fmt.Errorf("账号名称已存在")
 			}
 		}
@@ -293,6 +309,7 @@ func (h *Handler) updateAccount(w http.ResponseWriter, r *http.Request) {
 	poolType, poolTypeOK := fieldStringOptional(req, "pool_type")
 	cookies, cookiesOK := fieldStringOptional(req, "cookies")
 	proxyID, proxyIDOK := fieldStringOptional(req, "proxy_id")
+	grokTier, grokTierOK := fieldStringOptional(req, "grok_tier")
 
 	var canonicalID string
 	err := h.Store.Update(func(c *config.Config) error {
@@ -332,6 +349,9 @@ func (h *Handler) updateAccount(w http.ResponseWriter, r *http.Request) {
 			if proxyIDOK {
 				c.Accounts[i].ProxyID = proxyID
 			}
+			if grokTierOK && c.Accounts[i].IsGrok() {
+				c.Accounts[i].GrokTier = config.NormalizeGrokTier(grokTier)
+			}
 			return nil
 		}
 		return newRequestError("账号不存在")
@@ -347,9 +367,11 @@ func (h *Handler) updateAccount(w http.ResponseWriter, r *http.Request) {
 	h.Pool.Reset()
 	geminiweb.DefaultRuntime().InvalidateClient(identifier)
 	muse.DefaultRuntime().EvictClient(identifier)
+	grok.DefaultRuntime().EvictClient(identifier)
 	if canonicalID != "" && canonicalID != identifier {
 		geminiweb.DefaultRuntime().InvalidateClient(canonicalID)
 		muse.DefaultRuntime().EvictClient(canonicalID)
+		grok.DefaultRuntime().EvictClient(canonicalID)
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"success": true, "total_accounts": len(h.Store.Snapshot().Accounts)})
 }
@@ -382,9 +404,11 @@ func (h *Handler) deleteAccount(w http.ResponseWriter, r *http.Request) {
 	h.Pool.Reset()
 	geminiweb.DefaultRuntime().InvalidateClient(identifier)
 	muse.DefaultRuntime().EvictClient(identifier)
+	grok.DefaultRuntime().EvictClient(identifier)
 	if canonicalID != "" && canonicalID != identifier {
 		geminiweb.DefaultRuntime().InvalidateClient(canonicalID)
 		muse.DefaultRuntime().EvictClient(canonicalID)
+		grok.DefaultRuntime().EvictClient(canonicalID)
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"success": true, "total_accounts": len(h.Store.Snapshot().Accounts)})
 }

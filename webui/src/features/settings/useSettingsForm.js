@@ -28,6 +28,16 @@ const DEFAULT_FORM = {
     thinking_injection: { enabled: false, prompt: '', default_prompt: '' },
     expert_prompt_segment: { enabled: true, max_chars: 160000 },
     auto_route_vision: { enabled: false },
+    grok: {
+        enabled: true,
+        cf_clearance: '',
+        user_agent: '',
+        dynamic_statsig: false,
+        enable_nsfw: true,
+        thinking_summary: false,
+        show_search_sources: false,
+        temporary: true,
+    },
     model_aliases_text: '{}',
 }
 
@@ -97,6 +107,16 @@ function fromServerForm(data) {
         auto_route_vision: {
             enabled: data.auto_route_vision?.enabled ?? false,
         },
+        grok: {
+            enabled: data.grok?.enabled ?? true,
+            cf_clearance: data.grok?.cf_clearance || '',
+            user_agent: data.grok?.user_agent || '',
+            dynamic_statsig: data.grok?.dynamic_statsig ?? false,
+            enable_nsfw: data.grok?.enable_nsfw ?? true,
+            thinking_summary: data.grok?.thinking_summary ?? false,
+            show_search_sources: data.grok?.show_search_sources ?? false,
+            temporary: data.grok?.temporary ?? true,
+        },
         model_aliases_text: JSON.stringify(data.model_aliases || {}, null, 2),
     }
 }
@@ -131,6 +151,16 @@ function toServerPayload(form) {
         },
         auto_route_vision: {
             enabled: Boolean(form.auto_route_vision?.enabled ?? false),
+        },
+        grok: {
+            enabled: Boolean(form.grok?.enabled ?? true),
+            cf_clearance: String(form.grok?.cf_clearance || '').trim(),
+            user_agent: String(form.grok?.user_agent || '').trim(),
+            dynamic_statsig: Boolean(form.grok?.dynamic_statsig ?? false),
+            enable_nsfw: Boolean(form.grok?.enable_nsfw ?? true),
+            thinking_summary: Boolean(form.grok?.thinking_summary ?? false),
+            show_search_sources: Boolean(form.grok?.show_search_sources ?? false),
+            temporary: Boolean(form.grok?.temporary ?? true),
         },
     }
 }

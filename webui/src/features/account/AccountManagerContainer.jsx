@@ -11,6 +11,7 @@ import EditAccountModal from './EditAccountModal'
 import ElasticPoolModal from './ElasticPoolModal'
 import GeminiQuotaModal from './GeminiQuotaModal'
 import MuseQuotaModal from './MuseQuotaModal'
+import GrokQuotaModal from './GrokQuotaModal'
 import GeminiPoolQuotaCard from './GeminiPoolQuotaCard'
 import CodexLoginModal from './CodexLoginModal'
 
@@ -249,6 +250,15 @@ export default function AccountManagerContainer({ config, onRefresh, onMessage, 
                         apiFetch={apiFetch}
                         t={t}
                         onClose={() => setQuotaAccount(null)}
+                    />
+                ) : quotaAccount.provider === 'grok' ? (
+                    <GrokQuotaModal
+                        show
+                        account={quotaAccount}
+                        apiFetch={apiFetch}
+                        t={t}
+                        onClose={() => setQuotaAccount(null)}
+                        onMessage={onMessage}
                     />
                 ) : (
                     <GeminiQuotaModal

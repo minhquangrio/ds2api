@@ -367,6 +367,10 @@ func toAccount(m map[string]any) config.Account {
 	mobile := config.NormalizeMobileForStorage(fieldString(m, "mobile"))
 	provider := strings.ToLower(strings.TrimSpace(fieldString(m, "provider")))
 	cookies := fieldString(m, "cookies")
+	grokTier := ""
+	if provider == "grok" || strings.TrimSpace(fieldString(m, "grok_tier")) != "" {
+		grokTier = config.NormalizeGrokTier(fieldString(m, "grok_tier"))
+	}
 	return config.Account{
 		Name:     fieldString(m, "name"),
 		Remark:   fieldString(m, "remark"),
@@ -379,6 +383,7 @@ func toAccount(m map[string]any) config.Account {
 		Locale:   fieldString(m, "locale"),
 		Provider: provider,
 		Cookies:  cookies,
+		GrokTier: grokTier,
 	}
 }
 

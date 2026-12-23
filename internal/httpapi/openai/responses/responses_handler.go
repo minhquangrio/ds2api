@@ -20,6 +20,7 @@ import (
 	"ds2api/internal/config"
 	dsprotocol "ds2api/internal/deepseek/protocol"
 	openaifmt "ds2api/internal/format/openai"
+	"ds2api/internal/grok"
 	"ds2api/internal/muse"
 	"ds2api/internal/promptcompat"
 	"ds2api/internal/responsehistory"
@@ -73,6 +74,9 @@ func (h *Handler) Responses(w http.ResponseWriter, r *http.Request) {
 	target, targetResolved := config.ResolveModelTarget(h.Store, requestedModel)
 	if targetResolved && target.Provider != "" {
 		r.Header.Set("X-Ds2-Target-Provider", target.Provider)
+		if target.Provider == "grok" {
+			r.Header.Set("X-Ds2-Target-Tier", config.GrokRequiredTier(target.Canonical))
+		}
 	}
 
 	a, err := h.Auth.Determine(r)
@@ -221,6 +225,58 @@ func (h *Handler) Responses(w http.ResponseWriter, r *http.Request) {
 				historySession.ErrorTurn(status, err.Error(), code, turn)
 			}
 			if !muse.StreamCommitted(err) {
+				writeOpenAIErrorWithCode(w, status, err.Error(), code)
+			}
+			return
+		}
+		if historySession != nil {
+			historySession.SuccessTurn(http.StatusOK, turn, assistantturn.OpenAIResponsesUsage(turn))
+		}
+		h.getResponseStore().put(owner, responseID, responseObj)
+		return
+	}
+
+	if a.Provider == "grok" {
+		onSwitched := func(id string) {
+			if historySession != nil {
+				historySession.SetAccountID(id)
+			}
+		}
+		if !stdReq.Stream {
+			turn, err := grok.ExecuteTurnWithRetry(r.Context(), a, h.Store, stdReq, onSwitched)
+			if err != nil {
+				status, code := grok.ErrorDetail(turn, err)
+				if historySession != nil {
+					historySession.ErrorTurn(status, err.Error(), code, turn)
+				}
+				writeOpenAIErrorWithCode(w, status, err.Error(), code)
+				return
+			}
+			if historySession != nil {
+				historySession.SuccessTurn(http.StatusOK, turn, assistantturn.OpenAIResponsesUsage(turn))
+			}
+			responseObj := openaifmt.BuildResponseObjectWithToolCalls(responseID, stdReq.ResponseModel, turn.Prompt, turn.Thinking, turn.Text, turn.ToolCalls, stdReq.ToolsRaw)
+			responseObj["usage"] = assistantturn.OpenAIResponsesUsage(turn)
+			h.getResponseStore().put(owner, responseID, responseObj)
+			writeJSON(w, http.StatusOK, responseObj)
+			return
+		}
+
+		var responseObj map[string]any
+		turn, err := grok.ExecuteStreamTurnWithRetry(r.Context(), a, h.Store, stdReq, w,
+			func(ctx context.Context, client *grok.Client, req promptcompat.StandardRequest, writer http.ResponseWriter) (assistantturn.Turn, error) {
+				var turn assistantturn.Turn
+				var err error
+				turn, responseObj, err = grok.StreamResponsesWithID(ctx, client, req, writer, responseID)
+				return turn, err
+			}, onSwitched)
+		if err != nil {
+			config.Logger.Warn("[grok] responses stream error", "error", err)
+			status, code := grok.ErrorDetail(turn, err)
+			if historySession != nil {
+				historySession.ErrorTurn(status, err.Error(), code, turn)
+			}
+			if !grok.StreamCommitted(err) {
 				writeOpenAIErrorWithCode(w, status, err.Error(), code)
 			}
 			return

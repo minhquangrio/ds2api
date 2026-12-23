@@ -8,6 +8,7 @@ import (
 
 	authn "ds2api/internal/auth"
 	"ds2api/internal/config"
+	"ds2api/internal/grok"
 )
 
 func (h *Handler) updateSettings(w http.ResponseWriter, r *http.Request) {
@@ -35,6 +36,7 @@ func (h *Handler) updateSettings(w http.ResponseWriter, r *http.Request) {
 	expertPromptSegEnabledSet := hasNestedSettingsKey(req, "expert_prompt_segment", "enabled")
 	expertPromptSegMaxCharsSet := hasNestedSettingsKey(req, "expert_prompt_segment", "max_chars")
 	autoRouteVisionEnabledSet := hasNestedSettingsKey(req, "auto_route_vision", "enabled")
+	grokCfg := parseGrokSettingsUpdate(req)
 
 	if err := h.Store.Update(func(c *config.Config) error {
 		if adminCfg != nil {
@@ -105,6 +107,9 @@ func (h *Handler) updateSettings(w http.ResponseWriter, r *http.Request) {
 		if autoRouteVisionCfg != nil && autoRouteVisionEnabledSet {
 			c.AutoRouteVision.Enabled = autoRouteVisionCfg.Enabled
 		}
+		if grokCfg != nil {
+			applyGrokSettingsUpdate(&c.Grok, grokCfg, req)
+		}
 		if aliasMap != nil {
 			c.ModelAliases = aliasMap
 		}
@@ -114,6 +119,13 @@ func (h *Handler) updateSettings(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	if grokCfg != nil {
+		for _, acc := range h.Store.Accounts() {
+			if acc.IsGrok() {
+				grok.DefaultRuntime().EvictClient(acc.Identifier())
+			}
+		}
+	}
 	h.applyRuntimeSettings()
 	needsSync := config.IsVercel() || h.Store.IsEnvBacked()
 	writeJSON(w, http.StatusOK, map[string]any{
@@ -182,4 +194,34 @@ func hasNestedSettingsKey(req map[string]any, section, key string) bool {
 	}
 	_, exists := raw[key]
 	return exists
+}
+
+func applyGrokSettingsUpdate(dst, src *config.GrokConfig, req map[string]any) {
+	if dst == nil || src == nil {
+		return
+	}
+	if hasNestedSettingsKey(req, "grok", "enabled") {
+		dst.Enabled = src.Enabled
+	}
+	if hasNestedSettingsKey(req, "grok", "cf_clearance") {
+		dst.CFClearance = src.CFClearance
+	}
+	if hasNestedSettingsKey(req, "grok", "user_agent") {
+		dst.UserAgent = src.UserAgent
+	}
+	if hasNestedSettingsKey(req, "grok", "dynamic_statsig") {
+		dst.DynamicStatsig = src.DynamicStatsig
+	}
+	if hasNestedSettingsKey(req, "grok", "enable_nsfw") {
+		dst.EnableNSFW = src.EnableNSFW
+	}
+	if hasNestedSettingsKey(req, "grok", "thinking_summary") {
+		dst.ThinkingSummary = src.ThinkingSummary
+	}
+	if hasNestedSettingsKey(req, "grok", "show_search_sources") {
+		dst.ShowSearchSources = src.ShowSearchSources
+	}
+	if hasNestedSettingsKey(req, "grok", "temporary") {
+		dst.Temporary = src.Temporary
+	}
 }

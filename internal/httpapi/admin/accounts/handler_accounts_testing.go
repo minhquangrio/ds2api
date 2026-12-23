@@ -16,6 +16,7 @@ import (
 	"ds2api/internal/config"
 	dsclient "ds2api/internal/deepseek/client"
 	"ds2api/internal/geminiweb"
+	"ds2api/internal/grok"
 	"ds2api/internal/muse"
 	"ds2api/internal/netsafe"
 	"ds2api/internal/prompt"
@@ -126,6 +127,44 @@ func (h *Handler) testAccount(ctx context.Context, acc config.Account, model, me
 		// A Muse account has no DeepSeek token and no password: the only real
 		// check is the worker opening a session against muse.ai.
 		h.testMuseAccount(ctx, acc, result)
+		return result
+	}
+
+	if acc.IsGrok() {
+		client, err := grok.DefaultRuntime().GetClient(ctx, acc, h.Store)
+		if err != nil {
+			result["message"] = "Grok 客户端初始化失败: " + err.Error()
+			return result
+		}
+		if strings.TrimSpace(message) == "" {
+			quota, qErr := client.FetchQuota(ctx, identifier)
+			if qErr != nil {
+				result["message"] = "Grok SSO 验证失败: " + qErr.Error()
+				return result
+			}
+			result["success"] = true
+			result["message"] = fmt.Sprintf("Grok SSO 验证成功 (%s)", quota.Tier)
+			result["response_time"] = int(time.Since(start).Milliseconds())
+			return result
+		}
+		testModel := model
+		if !config.IsSupportedGrokModel(testModel) {
+			testModel = "grok-4.20-fast"
+		}
+		turn, gErr := grok.ExecuteTurn(ctx, client, promptcompat.StandardRequest{
+			RequestedModel:  testModel,
+			ResolvedModel:   testModel,
+			ResponseModel:   testModel,
+			FinalPrompt:     message,
+			PromptTokenText: message,
+		})
+		if gErr != nil {
+			result["message"] = "Grok 请求失败: " + gErr.Error()
+			return result
+		}
+		result["success"] = true
+		result["message"] = turn.Text
+		result["response_time"] = int(time.Since(start).Milliseconds())
 		return result
 	}
 

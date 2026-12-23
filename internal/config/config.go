@@ -27,6 +27,7 @@ type Config struct {
 	ElasticPool             ElasticPoolConfig          `json:"elastic_pool,omitempty"`
 	Codex                   CodexConfig                `json:"codex,omitempty"`
 	Muse                    MuseConfig                 `json:"muse,omitempty"`
+	Grok                    GrokConfig                 `json:"grok,omitempty"`
 	Vercel                  VercelConfig               `json:"vercel,omitempty"`
 	VercelSyncHash          string                     `json:"_vercel_sync_hash,omitempty"`
 	VercelSyncTime          int64                      `json:"_vercel_sync_time,omitempty"`
@@ -45,6 +46,17 @@ type MuseConfig struct {
 	Enabled   *bool  `json:"enabled,omitempty"`
 	WorkerURL string `json:"worker_url,omitempty"`
 	Secret    string `json:"secret,omitempty"`
+}
+
+type GrokConfig struct {
+	Enabled           *bool  `json:"enabled,omitempty"`
+	CFClearance       string `json:"cf_clearance,omitempty"`
+	UserAgent         string `json:"user_agent,omitempty"`
+	DynamicStatsig    *bool  `json:"dynamic_statsig,omitempty"`
+	EnableNSFW        *bool  `json:"enable_nsfw,omitempty"`
+	ThinkingSummary   *bool  `json:"thinking_summary,omitempty"`
+	ShowSearchSources *bool  `json:"show_search_sources,omitempty"`
+	Temporary         *bool  `json:"temporary,omitempty"`
 }
 
 type Account struct {
@@ -69,6 +81,7 @@ type Account struct {
 	CooldownUntil      float64 `json:"cooldown_until,omitempty"`
 	Provider           string  `json:"provider,omitempty"`
 	Cookies            string  `json:"cookies,omitempty"`
+	GrokTier           string  `json:"grok_tier,omitempty"`
 	CodexRefreshToken  string  `json:"codex_refresh_token,omitempty"`
 	CodexIDToken       string  `json:"codex_id_token,omitempty"`
 	CodexExpiresAt     int64   `json:"codex_expires_at,omitempty"` // unix seconds
@@ -188,6 +201,17 @@ func (c *Config) NormalizeCredentials() {
 			c.Accounts[i].Cookies = strings.TrimSpace(c.Accounts[i].Cookies)
 			if c.Accounts[i].Email == "" && c.Accounts[i].Name == "" {
 				c.Accounts[i].Name = fmt.Sprintf("muse_%d", i+1)
+			}
+		}
+		if c.Accounts[i].IsGrok() {
+			c.Accounts[i].Provider = "grok"
+			c.Accounts[i].Cookies = strings.TrimSpace(c.Accounts[i].Cookies)
+			if c.Accounts[i].Cookies == "" && c.Accounts[i].Token != "" {
+				c.Accounts[i].Cookies = c.Accounts[i].Token
+			}
+			c.Accounts[i].GrokTier = NormalizeGrokTier(c.Accounts[i].GrokTier)
+			if c.Accounts[i].Email == "" && c.Accounts[i].Name == "" {
+				c.Accounts[i].Name = fmt.Sprintf("grok_%d", i+1)
 			}
 		}
 	}

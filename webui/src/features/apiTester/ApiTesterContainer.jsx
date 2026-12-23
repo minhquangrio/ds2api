@@ -10,8 +10,8 @@ import ChatPanel from './ChatPanel'
 
 function describeModel(t, modelID) {
     const kind = getModelKind(modelID)
-    if (kind === 'image') return t('apiTester.models.museImage')
-    if (kind === 'video') return t('apiTester.models.museVideo')
+    if (kind === 'image') return modelID.startsWith('grok-') ? t('apiTester.models.grokImage') : t('apiTester.models.museImage')
+    if (kind === 'video') return modelID.startsWith('grok-') ? t('apiTester.models.grokVideo') : t('apiTester.models.museVideo')
 
     const noThinking = modelID.endsWith('-nothinking')
 

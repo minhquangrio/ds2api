@@ -28,7 +28,7 @@ type ModelAliasReader interface {
 }
 
 type ModelTarget struct {
-	Provider  string // "deepseek" | "gemini"
+	Provider  string // "deepseek" | "gemini" | "codex" | "muse" | "grok"
 	Canonical string
 	Variant   string // "nothinking", "search", etc.
 }
@@ -151,6 +151,9 @@ func GetModelConfig(model string) (thinking bool, search bool, ok bool) {
 	case "gemini-flash-lite":
 		return false, false, true
 	default:
+		if thinking, ok := GrokModelDefaultThinking(model); ok {
+			return thinking, false, true
+		}
 		return false, false, false
 	}
 }
@@ -311,6 +314,12 @@ func DefaultModelAliases() map[string]string {
 
 		"llama-3.1-70b-instruct": "deepseek-v4-flash",
 		"qwen-max":               "deepseek-v4-flash",
+
+		// Grok convenient aliases
+		"grok-4":      "grok-4.20-auto",
+		"grok-4-fast": "grok-4.20-fast",
+		"grok-4.20":   "grok-4.20-auto",
+		"grok-3":      "grok-4.20-fast",
 	}
 }
 
@@ -389,6 +398,26 @@ func ResolveModelTarget(store ModelAliasReader, requested string) (ModelTarget, 
 		}, true
 	}
 
+	// 2d. Direct Grok models and grok/ prefix
+	if strings.HasPrefix(model, "grok/") {
+		canonical := strings.TrimPrefix(model, "grok/")
+		return ModelTarget{
+			Provider:  "grok",
+			Canonical: canonical,
+		}, true
+	}
+	if IsSupportedGrokModel(baseModel) {
+		variant := ""
+		if noThinking {
+			variant = "nothinking"
+		}
+		return ModelTarget{
+			Provider:  "grok",
+			Canonical: model,
+			Variant:   variant,
+		}, true
+	}
+
 	// 3. Alias lookup
 	aliases := loadModelAliases(store)
 	if mapped, ok := aliases[model]; ok {
@@ -429,6 +458,18 @@ func ResolveModelTarget(store ModelAliasReader, requested string) (ModelTarget, 
 			return ModelTarget{
 				Provider:  "muse",
 				Canonical: canonical,
+			}, true
+		}
+		if IsSupportedGrokModel(mappedBase) || strings.HasPrefix(mapped, "grok/") {
+			canonical := strings.TrimPrefix(mapped, "grok/")
+			variant := ""
+			if mappedNoThinking {
+				variant = "nothinking"
+			}
+			return ModelTarget{
+				Provider:  "grok",
+				Canonical: canonical,
+				Variant:   variant,
 			}, true
 		}
 	}
@@ -476,6 +517,18 @@ func ResolveModelTarget(store ModelAliasReader, requested string) (ModelTarget, 
 				Canonical: canon,
 			}, true
 		}
+		if IsSupportedGrokModel(mappedBase) || strings.HasPrefix(mapped, "grok/") {
+			canon := strings.TrimPrefix(canonical, "grok/")
+			variant := ""
+			if effectiveNoThinking {
+				variant = "nothinking"
+			}
+			return ModelTarget{
+				Provider:  "grok",
+				Canonical: canon,
+				Variant:   variant,
+			}, true
+		}
 	}
 
 	return ModelTarget{}, false
@@ -500,11 +553,12 @@ func lower(s string) string {
 }
 
 func OpenAIModelsResponse() map[string]any {
-	all := make([]ModelInfo, 0, len(DeepSeekModels)+len(GeminiModels)+len(CodexModels)+len(MuseModels))
+	all := make([]ModelInfo, 0, len(DeepSeekModels)+len(GeminiModels)+len(CodexModels)+len(MuseModels)+len(GrokModels))
 	all = append(all, DeepSeekModels...)
 	all = append(all, GeminiModels...)
 	all = append(all, CodexModels...)
 	all = append(all, MuseModels...)
+	all = append(all, GrokModels...)
 	return map[string]any{"object": "list", "data": all}
 }
 
@@ -521,8 +575,8 @@ func OpenAIModelsResponseExcludingOwners(owners ...string) map[string]any {
 	if len(blocked) == 0 {
 		return OpenAIModelsResponse()
 	}
-	filtered := make([]ModelInfo, 0, len(DeepSeekModels)+len(GeminiModels)+len(CodexModels)+len(MuseModels))
-	for _, group := range [][]ModelInfo{DeepSeekModels, GeminiModels, CodexModels, MuseModels} {
+	filtered := make([]ModelInfo, 0, len(DeepSeekModels)+len(GeminiModels)+len(CodexModels)+len(MuseModels)+len(GrokModels))
+	for _, group := range [][]ModelInfo{DeepSeekModels, GeminiModels, CodexModels, MuseModels, GrokModels} {
 		for _, model := range group {
 			if _, skip := blocked[strings.ToLower(model.OwnedBy)]; skip {
 				continue
@@ -559,6 +613,13 @@ func OpenAIModelByID(store ModelAliasReader, id string) (ModelInfo, bool) {
 			}
 		}
 		return ModelInfo{ID: target.Canonical, Object: "model", OwnedBy: "muse"}, true
+	case "grok":
+		for _, model := range GrokModels {
+			if model.ID == target.Canonical {
+				return model, true
+			}
+		}
+		return ModelInfo{ID: target.Canonical, Object: "model", Created: 1741564800, OwnedBy: "xai"}, true
 	default:
 		for _, model := range DeepSeekModels {
 			if model.ID == target.Canonical {

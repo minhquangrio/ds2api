@@ -17,6 +17,7 @@ import (
 	dsprotocol "ds2api/internal/deepseek/protocol"
 	openaifmt "ds2api/internal/format/openai"
 	"ds2api/internal/geminiweb"
+	"ds2api/internal/grok"
 	"ds2api/internal/muse"
 	"ds2api/internal/promptcompat"
 	"ds2api/internal/sse"
@@ -56,6 +57,9 @@ func (h *Handler) ChatCompletions(w http.ResponseWriter, r *http.Request) {
 	target, targetResolved := config.ResolveModelTarget(h.Store, requestedModel)
 	if targetResolved && target.Provider != "" {
 		r.Header.Set("X-Ds2-Target-Provider", target.Provider)
+		if target.Provider == "grok" {
+			r.Header.Set("X-Ds2-Target-Tier", config.GrokRequiredTier(target.Canonical))
+		}
 	}
 
 	a, err := h.Auth.Determine(r)
@@ -252,6 +256,52 @@ func (h *Handler) ChatCompletions(w http.ResponseWriter, r *http.Request) {
 				historySession.error(statusCode, streamErr.Error(), errCode, historyThinkingForArchive(turn.RawThinking, turn.DetectionThinking, turn.Thinking), historyTextForArchive(turn.RawText, turn.Text))
 			}
 			if !muse.StreamCommitted(streamErr) {
+				writeOpenAIErrorWithCode(w, statusCode, streamErr.Error(), errCode)
+			}
+			return
+		}
+		if historySession != nil {
+			historySession.success(http.StatusOK, historyThinkingForArchive(turn.RawThinking, turn.DetectionThinking, turn.Thinking), historyTextForArchive(turn.RawText, turn.Text), assistantturn.FinishReason(turn), assistantturn.OpenAIChatUsage(turn))
+		}
+		return
+	}
+
+	if a.Provider == "grok" {
+		onSwitched := func(newAccountID string) {
+			if historySession != nil {
+				historySession.updateAccountID(newAccountID)
+			}
+		}
+		if !stdReq.Stream {
+			turn, err := grok.ExecuteTurnWithRetry(r.Context(), a, h.Store, stdReq, onSwitched)
+			if err != nil {
+				statusCode, errCode := grok.ErrorDetail(turn, err)
+				if historySession != nil {
+					historySession.error(statusCode, err.Error(), errCode, historyThinkingForArchive(turn.RawThinking, turn.DetectionThinking, turn.Thinking), historyTextForArchive(turn.RawText, turn.Text))
+				}
+				writeOpenAIErrorWithCode(w, statusCode, err.Error(), errCode)
+				return
+			}
+			respBody := openaifmt.BuildChatCompletionWithToolCalls("grok-"+time.Now().Format("20060102150405"), stdReq.ResponseModel, turn.Prompt, turn.Thinking, turn.Text, turn.ToolCalls, stdReq.ToolsRaw)
+			respBody["usage"] = assistantturn.OpenAIChatUsage(turn)
+			respBody["choices"].([]map[string]any)[0]["finish_reason"] = assistantturn.FinishReason(turn)
+			if historySession != nil {
+				historySession.success(http.StatusOK, historyThinkingForArchive(turn.RawThinking, turn.DetectionThinking, turn.Thinking), historyTextForArchive(turn.RawText, turn.Text), assistantturn.FinishReason(turn), assistantturn.OpenAIChatUsage(turn))
+			}
+			writeJSON(w, http.StatusOK, respBody)
+			return
+		}
+
+		turn, streamErr := grok.ExecuteStreamTurnWithRetry(
+			r.Context(), a, h.Store, stdReq, w, grok.StreamOpenAIChatWithTurn, onSwitched,
+		)
+		if streamErr != nil {
+			config.Logger.Warn("[grok] stream error", "error", streamErr)
+			statusCode, errCode := grok.ErrorDetail(turn, streamErr)
+			if historySession != nil {
+				historySession.error(statusCode, streamErr.Error(), errCode, historyThinkingForArchive(turn.RawThinking, turn.DetectionThinking, turn.Thinking), historyTextForArchive(turn.RawText, turn.Text))
+			}
+			if !grok.StreamCommitted(streamErr) {
 				writeOpenAIErrorWithCode(w, statusCode, streamErr.Error(), errCode)
 			}
 			return

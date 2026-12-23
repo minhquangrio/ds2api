@@ -62,6 +62,11 @@ DS2API 当前的核心思路，不是把客户端传来的 `messages`、`tools`�
          -> Python worker 维持 Chromium CDP 会话自动化与单账号并发锁 (1 operation per account lock)
          -> SSE 事件流归一为 assistantturn.Turn 结构
          -> 媒体链路：mediacompat.ImageRequest / VideoRequest → workers/muse 的 /v1/images/*、/v1/videos（结果不是 Turn，见 §17.5）
+     └─ xAI Grok (Native Go / httpcloak + WebSocket):
+         -> internal/grok 客户端（httpcloak TLS/H2 + x-statsig-id + optional cf_clearance）
+         -> Web Chat (`grok.com/rest/app-chat/conversations/new`) 与 Console (`console.x.ai/v1/responses`) 按模型路由
+         -> 账号分级调度 (`basic` / `super` / `heavy`) via `X-Ds2-Target-Tier`
+         -> 媒体链路：Image (`ws://...` / chat / image-edit) 与 Video (`media/post/create` + `imagine-video-gen`)
   -> assistantturn 输出语义归一（Turn 结构）
   -> 各协议 renderer（OpenAI / Responses / Claude / Gemini）
 ```
@@ -726,3 +731,23 @@ expert（pro）模型本身不会收到任何 `ref_file_ids` 或 inline 文件�
    - Worker completed 返回更新后的 cookies，由 Go store 写回。HTTP/HTTPS proxy 与无认证 SOCKS5 可用；认证 SOCKS5 必须先提供 relay，失败时不回退直连。
    - 文本聊天只接受 muse-spark / muse-chat（及 spark / chat canonical names）；图片走 `muse-image`、视频走 `muse-video` 的专用传输，三条链路的模型类型互相拒绝，任意 `muse/` 前缀名不再被当作能力证明。
    - Engine 的 DOM/session/cancellation 与图片、视频流程已覆盖 offline fixtures（fake page/context 按 JS 常量身份分派，不发网络请求）；媒体选择器（附件 input、上传回执、agent 气泡内 `img`/`video`、blob 取回）是本项目按既有 chat DOM 约定推断的，**尚未用真实 Muse 账号验证**。上线媒体能力前必须跑 `scripts/muse_media_live_check.py`，offline pass 不等于 live 可用。
+
+## 18. xAI Grok Native Go 兼容链路
+
+针对 xAI Grok（参照 `grok2api` 协议，由 `internal/grok` 原生 Go 实现，不依赖外部 Python 服务）：
+
+1. **协议入口分流与账号池分级 (`basic` / `super` / `heavy`)**：
+   - 目标判定：通过 `grok/` 前缀、Grok 模型目录（`grok-4.20-*`、`grok-4.3-*`、`*-console`、`grok-build-console`、`grok-imagine-image*`、`grok-imagine-video`）或 `X-Ds2-Target-Provider: grok` 标头识别，同时通过 `X-Ds2-Target-Tier` 传递最低账号等级要求（`heavy` >= `super` >= `basic`）。
+   - 账号凭证：支持直接填入 `sso` Token 或完整 Cookie 字符串；`NormalizeCredentials` 持久化保留 `Cookies` 与 `GrokTier`。
+   - 独立运行时：`internal/grok/runtime.go` 使用 `httpcloak` 进行 TLS 指纹与 HTTP/2 传输，并透传全局 `grok.cf_clearance` / `grok.user_agent` / `grok.dynamic_statsig` 与账号代理配置。
+
+2. **两条对话链路**：
+   - **Web Chat (`grok.com/rest/app-chat/conversations/new`)**：将 `StandardRequest` 文本与内联图片/文件附件（先经 `/rest/app-chat/upload-file` 上传）拼装为 app-chat 请求，`StreamAdapter` 解析 `thinking`、`tool_usage_card`、`final`、`<grok:render>` 内联引用与搜索信源，并在多轮上下文中剥离前轮注入的 `## Sources` 标记块。
+   - **Console Chat (`console.x.ai/v1/responses`)**：针对 `*-console` / `grok-4.3-{low,medium,high}` / `grok-4.20-multi-agent-{low,medium,high,xhigh}` 等免费 SSO 模型，使用 `Authorization: Bearer anonymous` + `sso`/`sso-rw` Cookie 直连 `console.x.ai`，自动配置 `reasoning.effort` 与内置搜索工具（在无客户端 tools 冲突时）。
+   - 两条链路均通过 `assistantturn.BuildTurnFromStreamSnapshot` 统一完成工具调用检测、空输出重试与多协议渲染（OpenAI Chat / Responses / Claude / Gemini）。
+
+3. **媒体链路 (`/v1/images/*`、`/v1/videos*`) 與配额维护**：
+   - `grok-imagine-image-lite` 走 app-chat；`grok-imagine-image` 与 `grok-imagine-image-pro` 走 `wss://grok.com/ws/imagine/listen`；`grok-imagine-image-edit` 先上传参考图并创建 `MEDIA_POST_TYPE_IMAGE` 再走 `imagine-image-edit`；`grok-imagine-video` 支持 6/10/12/16/20 秒分段扩展生成并缓存视频字节供 `/v1/videos/{id}/content` 下载。
+   - 进程内媒体任务与 blob 分别使用 `grok_img_`、`grok_m_`、`grok_vid_` 前缀，与 Muse 共享 `/v1/images/*` 和 `/v1/videos/*` 路由且互不干扰。
+   - 管理端支持 `/admin/accounts/{identifier}/quota`（查询 `grok.com/rest/rate-limits` 五模式配额）与 `/admin/accounts/{identifier}/grok/nsfw`（gRPC-Web 接受 ToS、设置生日与开启 NSFW）。
+   - Vercel / Node 路径 (`internal/js/chat-stream/index.js` 與 `vercel_stream.go`) 对 `grok` 请求直接返回 `proxy_to_go`，绕过 DeepSeek PoW 流程。

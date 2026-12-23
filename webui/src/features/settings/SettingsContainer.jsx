@@ -8,6 +8,7 @@ import BehaviorSection from './BehaviorSection'
 import CurrentInputFileSection from './CurrentInputFileSection'
 import ExpertPromptSegmentSection from './ExpertPromptSegmentSection'
 import AutoDeleteSection from './AutoDeleteSection'
+import GrokSection from './GrokSection'
 import ModelSection from './ModelSection'
 import BackupSection from './BackupSection'
 
@@ -105,6 +106,8 @@ export default function SettingsContainer({ onRefresh, onMessage, authFetch, onF
             <ExpertPromptSegmentSection t={t} form={form} setForm={setForm} />
 
             <AutoDeleteSection t={t} form={form} setForm={setForm} />
+
+            <GrokSection t={t} form={form} setForm={setForm} />
 
             <ModelSection t={t} form={form} setForm={setForm} />
 

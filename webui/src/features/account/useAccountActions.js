@@ -8,8 +8,8 @@ export function useAccountActions({ apiFetch, t, onMessage, onRefresh, config, f
     const [editingAccount, setEditingAccount] = useState(null)
     const [newKey, setNewKey] = useState({ key: '', name: '', remark: '', tools_enabled: false, accounts: [], models: [], quota_tokens: '' })
     const [copiedKey, setCopiedKey] = useState(null)
-    const [newAccount, setNewAccount] = useState({ provider: 'deepseek', name: '', remark: '', email: '', mobile: '', password: '', cookies: '', pool_type: 'default' })
-    const [editAccount, setEditAccount] = useState({ name: '', remark: '', cookies: '', pool_type: 'default' })
+    const [newAccount, setNewAccount] = useState({ provider: 'deepseek', name: '', remark: '', email: '', mobile: '', password: '', cookies: '', pool_type: 'default', grok_tier: 'basic' })
+    const [editAccount, setEditAccount] = useState({ name: '', remark: '', cookies: '', pool_type: 'default', grok_tier: 'basic' })
     const [loading, setLoading] = useState(false)
     const [testing, setTesting] = useState({})
     const [testingAll, setTestingAll] = useState(false)
@@ -53,14 +53,14 @@ export function useAccountActions({ apiFetch, t, onMessage, onRefresh, config, f
     const openAddAccount = () => {
         setShowEditAccount(false)
         setEditingAccount(null)
-        setEditAccount({ name: '', remark: '', cookies: '', pool_type: 'default' })
-        setNewAccount({ provider: 'deepseek', name: '', remark: '', email: '', mobile: '', password: '', cookies: '', pool_type: 'default' })
+        setEditAccount({ name: '', remark: '', cookies: '', pool_type: 'default', grok_tier: 'basic' })
+        setNewAccount({ provider: 'deepseek', name: '', remark: '', email: '', mobile: '', password: '', cookies: '', pool_type: 'default', grok_tier: 'basic' })
         setShowAddAccount(true)
     }
 
     const closeAddAccount = () => {
         setShowAddAccount(false)
-        setNewAccount({ provider: 'deepseek', name: '', remark: '', email: '', mobile: '', password: '', cookies: '', pool_type: 'default' })
+        setNewAccount({ provider: 'deepseek', name: '', remark: '', email: '', mobile: '', password: '', cookies: '', pool_type: 'default', grok_tier: 'basic' })
     }
 
     const openEditAccount = (account) => {
@@ -79,6 +79,7 @@ export function useAccountActions({ apiFetch, t, onMessage, onRefresh, config, f
             name: account?.name || '',
             remark: account?.remark || '',
             pool_type: account?.pool_type || 'default',
+            grok_tier: account?.grok_tier || 'basic',
             cookies: account?.cookies || '',
         })
         setShowEditAccount(true)
@@ -87,7 +88,7 @@ export function useAccountActions({ apiFetch, t, onMessage, onRefresh, config, f
     const closeEditAccount = () => {
         setShowEditAccount(false)
         setEditingAccount(null)
-        setEditAccount({ name: '', remark: '', cookies: '', pool_type: 'default' })
+        setEditAccount({ name: '', remark: '', cookies: '', pool_type: 'default', grok_tier: 'basic' })
     }
 
     const addKey = async () => {
@@ -150,11 +151,13 @@ export function useAccountActions({ apiFetch, t, onMessage, onRefresh, config, f
 
     const addAccount = async () => {
         const isGemini = newAccount.provider === 'gemini'
-        if (isGemini) {
+        const isMuse = newAccount.provider === 'muse'
+        const isGrok = newAccount.provider === 'grok'
+        if (isGemini || isMuse || isGrok) {
             const hasCookies = Boolean(String(newAccount.cookies || '').trim())
             const hasId = Boolean(String(newAccount.name || '').trim() || String(newAccount.email || '').trim())
             if (!hasCookies || !hasId) {
-                onMessage('error', t('accountManager.geminiRequiredFields'))
+                onMessage('error', isGrok ? t('accountManager.grokRequiredFields') : t('accountManager.geminiRequiredFields'))
                 return
             }
         } else {

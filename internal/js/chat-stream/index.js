@@ -70,8 +70,8 @@ async function handler(req, res) {
 
   // Keep all non-stream behavior and non-OpenAI-chat paths on Go side to avoid
   // protocol-shape regressions (e.g. Gemini/Claude clients expecting their own formats).
-  // Also pass Codex and Muse requests directly to Go to bypass DeepSeek PoW handling.
-  if (!toBool(payload.stream) || !isNodeStreamSupportedPath(req.url || '') || isCodexRequest(req, payload) || isMuseRequest(req, payload)) {
+  // Also pass Codex, Muse and Grok requests directly to Go to bypass DeepSeek PoW handling.
+  if (!toBool(payload.stream) || !isNodeStreamSupportedPath(req.url || '') || isCodexRequest(req, payload) || isMuseRequest(req, payload) || isGrokRequest(req, payload)) {
     await proxyToGo(req, res, rawBody);
     return;
   }
@@ -122,6 +122,16 @@ function isMuseRequest(req, payload) {
   return false;
 }
 
+function isGrokRequest(req, payload) {
+  const headers = (req && req.headers) || {};
+  const targetProvider = asString(headers['x-ds2-target-provider'] || headers['x-provider']).toLowerCase();
+  if (targetProvider === 'grok') {
+    return true;
+  }
+  const model = asString(payload && payload.model).toLowerCase();
+  return model.startsWith('grok/') || model.startsWith('grok-');
+}
+
 function isVercelRuntime() {
   return asString(process.env.VERCEL) !== '' || asString(process.env.NOW_REGION) !== '';
 }
@@ -167,4 +177,5 @@ module.exports.__test = {
   trimContinuationOverlap,
   isCodexRequest,
   isMuseRequest,
+  isGrokRequest,
 };

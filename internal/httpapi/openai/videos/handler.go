@@ -9,6 +9,7 @@ import (
 	"ds2api/internal/auth"
 	"ds2api/internal/chathistory"
 	"ds2api/internal/config"
+	"ds2api/internal/grok"
 	"ds2api/internal/httpapi/openai/shared"
 	"ds2api/internal/mediacompat"
 	"ds2api/internal/muse"
@@ -40,13 +41,16 @@ func (h *Handler) Create(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	target, resolved := config.ResolveModelTarget(h.Store, strings.TrimSpace(requested))
-	if !resolved || target.Provider != "muse" {
+	if !resolved || (target.Provider != "muse" && target.Provider != "grok") {
 		shared.WriteOpenAIErrorWithCode(w, http.StatusBadRequest,
-			"the videos API is served by the muse provider; configure a muse account or use a muse model",
+			"the videos API is served by the muse or grok provider; configure an account or use a supported video model",
 			"unsupported_provider")
 		return
 	}
-	r.Header.Set("X-Ds2-Target-Provider", "muse")
+	r.Header.Set("X-Ds2-Target-Provider", target.Provider)
+	if target.Provider == "grok" {
+		r.Header.Set("X-Ds2-Target-Tier", config.GrokRequiredTier(target.Canonical))
+	}
 
 	a, err := h.Auth.Determine(r)
 	if err != nil {
@@ -76,9 +80,17 @@ func (h *Handler) Create(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
-	task, err := muse.ExecuteVideoCreateWithRetry(r.Context(), a, h.Store, req, onSwitched)
+	var task mediacompat.VideoTask
+	if a.Provider == "grok" {
+		task, err = grok.ExecuteVideoCreateWithRetry(r.Context(), a, h.Store, req, onSwitched)
+	} else {
+		task, err = muse.ExecuteVideoCreateWithRetry(r.Context(), a, h.Store, req, onSwitched)
+	}
 	if err != nil {
 		status, code := muse.MediaErrorDetail(err)
+		if a.Provider == "grok" {
+			status, code = grok.MediaErrorDetail(err)
+		}
 		if session != nil {
 			session.Error(status, err.Error(), code, "", "")
 		}
@@ -93,20 +105,32 @@ func (h *Handler) Create(w http.ResponseWriter, r *http.Request) {
 
 // Retrieve handles GET /v1/videos/{video_id} for the calling key.
 func (h *Handler) Retrieve(w http.ResponseWriter, r *http.Request) {
-	a, ok := h.authenticate(w, r)
-	if !ok {
-		return
-	}
-	defer h.Auth.Release(a)
-
 	id := strings.TrimSpace(chi.URLParam(r, "video_id"))
 	if id == "" {
 		shared.WriteOpenAIError(w, http.StatusBadRequest, "video id is required")
 		return
 	}
-	task, err := muse.PollVideo(r.Context(), a, h.Store, id)
+	provider := videoProviderForID(id)
+	a, ok := h.authenticateFor(w, r, provider)
+	if !ok {
+		return
+	}
+	defer h.Auth.Release(a)
+
+	var (
+		task mediacompat.VideoTask
+		err  error
+	)
+	if provider == "grok" {
+		task, err = grok.PollVideo(r.Context(), a, h.Store, id)
+	} else {
+		task, err = muse.PollVideo(r.Context(), a, h.Store, id)
+	}
 	if err != nil {
 		status, code := muse.MediaErrorDetail(err)
+		if provider == "grok" {
+			status, code = grok.MediaErrorDetail(err)
+		}
 		shared.WriteOpenAIErrorWithCode(w, status, err.Error(), code)
 		return
 	}
@@ -116,20 +140,34 @@ func (h *Handler) Retrieve(w http.ResponseWriter, r *http.Request) {
 // Content handles GET /v1/videos/{video_id}/content and streams the finished
 // bytes. Caller ownership is enforced by the worker through the caller id.
 func (h *Handler) Content(w http.ResponseWriter, r *http.Request) {
-	a, ok := h.authenticate(w, r)
-	if !ok {
-		return
-	}
-	defer h.Auth.Release(a)
-
 	id := strings.TrimSpace(chi.URLParam(r, "video_id"))
 	if id == "" {
 		shared.WriteOpenAIError(w, http.StatusBadRequest, "video id is required")
 		return
 	}
-	task, err := muse.PollVideo(r.Context(), a, h.Store, id)
+	provider := videoProviderForID(id)
+	a, ok := h.authenticateFor(w, r, provider)
+	if !ok {
+		return
+	}
+	defer h.Auth.Release(a)
+
+	var (
+		task        mediacompat.VideoTask
+		data        []byte
+		contentType string
+		err         error
+	)
+	if provider == "grok" {
+		task, err = grok.PollVideo(r.Context(), a, h.Store, id)
+	} else {
+		task, err = muse.PollVideo(r.Context(), a, h.Store, id)
+	}
 	if err != nil {
 		status, code := muse.MediaErrorDetail(err)
+		if provider == "grok" {
+			status, code = grok.MediaErrorDetail(err)
+		}
 		shared.WriteOpenAIErrorWithCode(w, status, err.Error(), code)
 		return
 	}
@@ -137,9 +175,16 @@ func (h *Handler) Content(w http.ResponseWriter, r *http.Request) {
 		shared.WriteOpenAIErrorWithCode(w, http.StatusConflict, "video job is not completed ("+task.Status+")", "job_incomplete")
 		return
 	}
-	data, contentType, err := muse.FetchVideoContent(r.Context(), a, h.Store, id)
+	if provider == "grok" {
+		data, contentType, err = grok.FetchVideoContent(r.Context(), a, h.Store, id)
+	} else {
+		data, contentType, err = muse.FetchVideoContent(r.Context(), a, h.Store, id)
+	}
 	if err != nil {
 		status, code := muse.MediaErrorDetail(err)
+		if provider == "grok" {
+			status, code = grok.MediaErrorDetail(err)
+		}
 		shared.WriteOpenAIErrorWithCode(w, status, err.Error(), code)
 		return
 	}
@@ -157,23 +202,38 @@ func (h *Handler) Content(w http.ResponseWriter, r *http.Request) {
 
 // List handles GET /v1/videos, returning only the calling key's jobs.
 func (h *Handler) List(w http.ResponseWriter, r *http.Request) {
-	a, ok := h.authenticate(w, r)
-	if !ok {
+	var allTasks []mediacompat.VideoTask
+	if a, err := h.Auth.DetermineForProvider(r, "muse"); err == nil {
+		tasks, listErr := muse.ListVideos(r.Context(), a, h.Store)
+		h.Auth.Release(a)
+		if listErr != nil {
+			status, code := muse.MediaErrorDetail(listErr)
+			shared.WriteOpenAIErrorWithCode(w, status, listErr.Error(), code)
+			return
+		}
+		allTasks = append(allTasks, tasks...)
+	} else if err != auth.ErrNoProviderAccount {
+		status, detail := auth.MapAuthStatus(err)
+		shared.WriteOpenAIError(w, status, detail)
 		return
 	}
-	defer h.Auth.Release(a)
-
-	tasks, err := muse.ListVideos(r.Context(), a, h.Store)
-	if err != nil {
-		status, code := muse.MediaErrorDetail(err)
-		shared.WriteOpenAIErrorWithCode(w, status, err.Error(), code)
-		return
+	if a, err := h.Auth.DetermineForProvider(r, "grok"); err == nil {
+		tasks, _ := grok.ListVideos(r.Context(), a, h.Store)
+		h.Auth.Release(a)
+		allTasks = append(allTasks, tasks...)
 	}
-	shared.WriteJSON(w, http.StatusOK, map[string]any{"object": "list", "data": renderTasks(tasks)})
+	shared.WriteJSON(w, http.StatusOK, map[string]any{"object": "list", "data": renderTasks(allTasks)})
 }
 
-func (h *Handler) authenticate(w http.ResponseWriter, r *http.Request) (*auth.RequestAuth, bool) {
-	a, err := h.Auth.DetermineForProvider(r, "muse")
+func videoProviderForID(id string) string {
+	if strings.HasPrefix(id, "grok_vid_") {
+		return "grok"
+	}
+	return "muse"
+}
+
+func (h *Handler) authenticateFor(w http.ResponseWriter, r *http.Request, provider string) (*auth.RequestAuth, bool) {
+	a, err := h.Auth.DetermineForProvider(r, provider)
 	if err != nil {
 		status, detail := auth.MapAuthStatus(err)
 		shared.WriteOpenAIError(w, status, detail)

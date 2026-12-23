@@ -9,6 +9,7 @@ import (
 	"github.com/go-chi/chi/v5"
 
 	"ds2api/internal/auth"
+	"ds2api/internal/grok"
 	"ds2api/internal/httpapi/openai/shared"
 	"ds2api/internal/mediacompat"
 	"ds2api/internal/muse"
@@ -95,7 +96,11 @@ func (h *Handler) MediaBytes(w http.ResponseWriter, r *http.Request) {
 		shared.WriteOpenAIError(w, http.StatusBadRequest, "media id is required")
 		return
 	}
-	a, err := h.Auth.DetermineForProvider(r, "muse")
+	provider := "muse"
+	if strings.HasPrefix(mediaID, "grok_m_") {
+		provider = "grok"
+	}
+	a, err := h.Auth.DetermineForProvider(r, provider)
 	if err != nil {
 		status, detail := auth.MapAuthStatus(err)
 		shared.WriteOpenAIError(w, status, detail)
@@ -107,9 +112,20 @@ func (h *Handler) MediaBytes(w http.ResponseWriter, r *http.Request) {
 		shared.WriteOpenAIErrorWithCode(w, http.StatusNotFound, "media not found for this caller", "not_found")
 		return
 	}
-	data, contentType, err := muse.FetchMediaBytes(r.Context(), a, h.Store, mediaID)
+	var (
+		data        []byte
+		contentType string
+	)
+	if provider == "grok" {
+		data, contentType, err = grok.FetchMediaBytes(r.Context(), a, h.Store, mediaID)
+	} else {
+		data, contentType, err = muse.FetchMediaBytes(r.Context(), a, h.Store, mediaID)
+	}
 	if err != nil {
 		status, code := muse.MediaErrorDetail(err)
+		if provider == "grok" {
+			status, code = grok.MediaErrorDetail(err)
+		}
 		shared.WriteOpenAIErrorWithCode(w, status, err.Error(), code)
 		return
 	}

@@ -7,6 +7,7 @@ import (
 	"github.com/go-chi/chi/v5"
 
 	"ds2api/internal/auth"
+	"ds2api/internal/grok"
 	"ds2api/internal/httpapi/openai/shared"
 	"ds2api/internal/mediacompat"
 	"ds2api/internal/muse"
@@ -55,9 +56,20 @@ func (h *Handler) TaskCreate(w http.ResponseWriter, r *http.Request) {
 func (h *Handler) submitTask(w http.ResponseWriter, r *http.Request, a *auth.RequestAuth, req mediacompat.ImageRequest) {
 	req.CallerID = a.CallerID
 	session := h.startHistory(r, a, req)
-	task, err := muse.ExecuteImageTask(r.Context(), a, h.Store, req)
+	var (
+		task mediacompat.ImageTask
+		err  error
+	)
+	if a.Provider == "grok" {
+		task, err = grok.ExecuteImageTask(r.Context(), a, h.Store, req)
+	} else {
+		task, err = muse.ExecuteImageTask(r.Context(), a, h.Store, req)
+	}
 	if err != nil {
 		status, code := muse.MediaErrorDetail(err)
+		if a.Provider == "grok" {
+			status, code = grok.MediaErrorDetail(err)
+		}
 		if session != nil {
 			session.Error(status, err.Error(), code, "", "")
 		}
@@ -72,7 +84,16 @@ func (h *Handler) submitTask(w http.ResponseWriter, r *http.Request, a *auth.Req
 
 // TaskRetrieve handles GET /v1/images/tasks/{task_id}.
 func (h *Handler) TaskRetrieve(w http.ResponseWriter, r *http.Request) {
-	a, err := h.Auth.DetermineForProvider(r, "muse")
+	id := strings.TrimSpace(chi.URLParam(r, "task_id"))
+	if id == "" {
+		shared.WriteOpenAIError(w, http.StatusBadRequest, "task id is required")
+		return
+	}
+	provider := "muse"
+	if strings.HasPrefix(id, "grok_img_") {
+		provider = "grok"
+	}
+	a, err := h.Auth.DetermineForProvider(r, provider)
 	if err != nil {
 		status, detail := auth.MapAuthStatus(err)
 		shared.WriteOpenAIError(w, status, detail)
@@ -80,14 +101,17 @@ func (h *Handler) TaskRetrieve(w http.ResponseWriter, r *http.Request) {
 	}
 	defer h.Auth.Release(a)
 
-	id := strings.TrimSpace(chi.URLParam(r, "task_id"))
-	if id == "" {
-		shared.WriteOpenAIError(w, http.StatusBadRequest, "task id is required")
-		return
+	var task mediacompat.ImageTask
+	if provider == "grok" {
+		task, err = grok.PollImageTask(r.Context(), a, h.Store, id)
+	} else {
+		task, err = muse.PollImageTask(r.Context(), a, h.Store, id)
 	}
-	task, err := muse.PollImageTask(r.Context(), a, h.Store, id)
 	if err != nil {
 		status, code := muse.MediaErrorDetail(err)
+		if provider == "grok" {
+			status, code = grok.MediaErrorDetail(err)
+		}
 		if code == "not_found" {
 			shared.WriteOpenAIErrorWithCode(w, status, "image task not found for this caller", code)
 			return
@@ -103,23 +127,29 @@ func (h *Handler) TaskRetrieve(w http.ResponseWriter, r *http.Request) {
 
 // TaskList handles GET /v1/images/tasks for the calling key.
 func (h *Handler) TaskList(w http.ResponseWriter, r *http.Request) {
-	a, err := h.Auth.DetermineForProvider(r, "muse")
-	if err != nil {
+	var allTasks []mediacompat.ImageTask
+	if a, err := h.Auth.DetermineForProvider(r, "muse"); err == nil {
+		tasks, listErr := muse.ListImageTasks(r.Context(), a, h.Store)
+		h.Auth.Release(a)
+		if listErr != nil {
+			status, code := muse.MediaErrorDetail(listErr)
+			shared.WriteOpenAIErrorWithCode(w, status, listErr.Error(), code)
+			return
+		}
+		allTasks = append(allTasks, tasks...)
+	} else if err != auth.ErrNoProviderAccount {
 		status, detail := auth.MapAuthStatus(err)
 		shared.WriteOpenAIError(w, status, detail)
 		return
 	}
-	defer h.Auth.Release(a)
-
-	tasks, err := muse.ListImageTasks(r.Context(), a, h.Store)
-	if err != nil {
-		status, code := muse.MediaErrorDetail(err)
-		shared.WriteOpenAIErrorWithCode(w, status, err.Error(), code)
-		return
+	if a, err := h.Auth.DetermineForProvider(r, "grok"); err == nil {
+		tasks, _ := grok.ListImageTasks(r.Context(), a, h.Store)
+		h.Auth.Release(a)
+		allTasks = append(allTasks, tasks...)
 	}
 	base := h.publicBaseURL(r)
-	data := make([]map[string]any, 0, len(tasks))
-	for _, task := range tasks {
+	data := make([]map[string]any, 0, len(allTasks))
+	for _, task := range allTasks {
 		data = append(data, renderImageTask(task, "", base))
 	}
 	shared.WriteJSON(w, http.StatusOK, map[string]any{"object": "list", "data": data})

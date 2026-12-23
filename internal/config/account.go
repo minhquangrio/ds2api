@@ -65,7 +65,7 @@ func (a Account) Identifier() string {
 	return ""
 }
 
-// AccountProvider returns "gemini", "codex", or "deepseek" (defaults to "deepseek").
+// AccountProvider returns "gemini", "codex", "muse", "grok", or "deepseek" (defaults to "deepseek").
 func (a Account) AccountProvider() string {
 	p := strings.ToLower(strings.TrimSpace(a.Provider))
 	if p == "codex" || a.CodexRefreshToken != "" || a.CodexAccountID != "" {
@@ -76,6 +76,9 @@ func (a Account) AccountProvider() string {
 	}
 	if p == "muse" {
 		return "muse"
+	}
+	if p == "grok" {
+		return "grok"
 	}
 	if p == "" {
 		return "deepseek"
@@ -96,6 +99,11 @@ func (a Account) IsCodex() bool {
 // IsMuse reports whether the account is a Muse.ai account.
 func (a Account) IsMuse() bool {
 	return a.AccountProvider() == "muse"
+}
+
+// IsGrok reports whether the account is a Grok account.
+func (a Account) IsGrok() bool {
+	return a.AccountProvider() == "grok"
 }
 
 // IsDeepSeek reports whether the account is a DeepSeek account.
@@ -143,7 +151,39 @@ func (a Account) IsSchedulable() bool {
 	if a.IsMuse() && strings.TrimSpace(a.Cookies) == "" {
 		return false
 	}
+	if a.IsGrok() && strings.TrimSpace(a.Cookies) == "" && strings.TrimSpace(a.Token) == "" {
+		return false
+	}
 	return a.IsEnabled() && !a.IsMuted() && !a.IsBanned() && !a.IsCoolingDown()
+}
+
+// NormalizeGrokTier normalizes a Grok account tier to "basic", "super", or "heavy".
+func NormalizeGrokTier(tier string) string {
+	switch strings.ToLower(strings.TrimSpace(tier)) {
+	case "super":
+		return "super"
+	case "heavy":
+		return "heavy"
+	default:
+		return "basic"
+	}
+}
+
+// MatchesGrokTier reports whether this account satisfies the required Grok tier.
+// heavy >= super >= basic.
+func (a Account) MatchesGrokTier(required string) bool {
+	req := strings.ToLower(strings.TrimSpace(required))
+	if req == "" || req == "basic" {
+		return true
+	}
+	have := NormalizeGrokTier(a.GrokTier)
+	if req == "super" {
+		return have == "super" || have == "heavy"
+	}
+	if req == "heavy" {
+		return have == "heavy"
+	}
+	return true
 }
 
 // NormalizePoolType 规范化账号号池类型，空值视为 default。

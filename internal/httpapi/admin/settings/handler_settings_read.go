@@ -49,8 +49,46 @@ func (h *Handler) getSettings(w http.ResponseWriter, _ *http.Request) {
 		"auto_route_vision": map[string]any{
 			"enabled": h.Store.AutoRouteVisionEnabled(),
 		},
+		"grok":              normalizedGrokSettings(snap.Grok),
 		"model_aliases":     snap.ModelAliases,
 		"env_backed":        h.Store.IsEnvBacked(),
 		"needs_vercel_sync": needsSync,
 	})
+}
+
+func normalizedGrokSettings(g config.GrokConfig) map[string]any {
+	enabled := true
+	if g.Enabled != nil {
+		enabled = *g.Enabled
+	}
+	enableNSFW := true
+	if g.EnableNSFW != nil {
+		enableNSFW = *g.EnableNSFW
+	}
+	temporary := true
+	if g.Temporary != nil {
+		temporary = *g.Temporary
+	}
+	dynamicStatsig := false
+	if g.DynamicStatsig != nil {
+		dynamicStatsig = *g.DynamicStatsig
+	}
+	thinkingSummary := false
+	if g.ThinkingSummary != nil {
+		thinkingSummary = *g.ThinkingSummary
+	}
+	showSearchSources := false
+	if g.ShowSearchSources != nil {
+		showSearchSources = *g.ShowSearchSources
+	}
+	return map[string]any{
+		"enabled":             enabled,
+		"cf_clearance":        strings.TrimSpace(g.CFClearance),
+		"user_agent":          strings.TrimSpace(g.UserAgent),
+		"dynamic_statsig":     dynamicStatsig,
+		"enable_nsfw":         enableNSFW,
+		"thinking_summary":    thinkingSummary,
+		"show_search_sources": showSearchSources,
+		"temporary":           temporary,
+	}
 }

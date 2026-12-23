@@ -1,9 +1,19 @@
 export function getModelKind(modelID) {
     const clean = String(modelID || '').trim().toLowerCase()
-    if (clean === 'muse-image' || clean === 'muse/image' || clean === 'image') {
+    if (
+        clean === 'muse-image' ||
+        clean === 'muse/image' ||
+        clean === 'image' ||
+        clean.startsWith('grok-imagine-image')
+    ) {
         return 'image'
     }
-    if (clean === 'muse-video' || clean === 'muse/video' || clean === 'video') {
+    if (
+        clean === 'muse-video' ||
+        clean === 'muse/video' ||
+        clean === 'video' ||
+        clean === 'grok-imagine-video'
+    ) {
         return 'video'
     }
     return 'chat'

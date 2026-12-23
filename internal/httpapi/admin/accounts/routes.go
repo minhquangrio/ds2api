@@ -16,6 +16,7 @@ func RegisterRoutes(r chi.Router, h *Handler) {
 	r.Delete("/accounts/{identifier}", h.deleteAccount)
 	r.Get("/accounts/gemini/quotas", h.getAllGeminiQuotas)
 	r.Get("/accounts/{identifier}/quota", h.getAccountQuota)
+	r.Post("/accounts/{identifier}/grok/nsfw", h.enableGrokNSFW)
 	r.Put("/accounts/{identifier}/enabled", h.toggleAccountEnabled)
 	r.Post("/accounts/enabled/batch", h.batchToggleAccountEnabled)
 	r.Put("/accounts/elastic-pool", h.updateElasticPool)

@@ -352,3 +352,30 @@ func (s *Store) MuseWorkerSecret() string {
 	defer s.mu.RUnlock()
 	return strings.TrimSpace(s.cfg.Muse.Secret)
 }
+
+// GrokEnabled reports whether the Grok provider may serve requests.
+// An unset value counts as enabled so existing configs keep working.
+func (s *Store) GrokEnabled() bool {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	if s.cfg.Grok.Enabled == nil {
+		return true
+	}
+	return *s.cfg.Grok.Enabled
+}
+
+// GrokConfig returns a copy of the configured Grok settings.
+func (s *Store) GrokConfig() GrokConfig {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	return GrokConfig{
+		Enabled:           cloneBoolPtr(s.cfg.Grok.Enabled),
+		CFClearance:       strings.TrimSpace(s.cfg.Grok.CFClearance),
+		UserAgent:         strings.TrimSpace(s.cfg.Grok.UserAgent),
+		DynamicStatsig:    cloneBoolPtr(s.cfg.Grok.DynamicStatsig),
+		EnableNSFW:        cloneBoolPtr(s.cfg.Grok.EnableNSFW),
+		ThinkingSummary:   cloneBoolPtr(s.cfg.Grok.ThinkingSummary),
+		ShowSearchSources: cloneBoolPtr(s.cfg.Grok.ShowSearchSources),
+		Temporary:         cloneBoolPtr(s.cfg.Grok.Temporary),
+	}
+}

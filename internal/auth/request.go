@@ -57,6 +57,7 @@ type RequestAuth struct {
 	CallerID        string
 	AccountID       string
 	TargetAccount   string
+	TargetTier      string
 	Account         config.Account
 	TriedAccounts   map[string]bool
 	TriedProxies    map[string]bool
@@ -104,7 +105,7 @@ func accountAllowed(allowed map[string]struct{}, acc config.Account) bool {
 	return false
 }
 
-func countAllowedAccountsForProvider(accounts []config.Account, provider string, allowed map[string]struct{}) int {
+func countAllowedAccountsForProviderTier(accounts []config.Account, provider, tier string, allowed map[string]struct{}) int {
 	p := strings.ToLower(strings.TrimSpace(provider))
 	if p == "" {
 		p = "deepseek"
@@ -112,6 +113,9 @@ func countAllowedAccountsForProvider(accounts []config.Account, provider string,
 	count := 0
 	for _, acc := range accounts {
 		if acc.AccountProvider() == p && accountAllowed(allowed, acc) {
+			if p == "grok" && tier != "" && !acc.MatchesGrokTier(tier) {
+				continue
+			}
 			count++
 		}
 	}
@@ -152,7 +156,7 @@ func (r *Resolver) DetermineForProvider(req *http.Request, provider string) (*Re
 	}
 
 	if !r.Store.HasAPIKey(callerKey) {
-		if effectiveProvider == "muse" {
+		if effectiveProvider == "muse" || effectiveProvider == "grok" {
 			return nil, ErrUnauthorized
 		}
 		return &RequestAuth{
@@ -165,16 +169,17 @@ func (r *Resolver) DetermineForProvider(req *http.Request, provider string) (*Re
 		}, nil
 	}
 	target := strings.TrimSpace(req.Header.Get("X-Ds2-Target-Account"))
+	targetTier := strings.ToLower(strings.TrimSpace(req.Header.Get("X-Ds2-Target-Tier")))
 	toolsEnabled := r.Store.APIKeyToolsEnabled(callerKey)
 	policy := r.Store.APIKeyPolicy(callerKey)
-	a, err := r.acquireManagedRequestAuthByProvider(ctx, callerID, target, effectiveProvider, toolsEnabled, policy)
+	a, err := r.acquireManagedRequestAuthByProvider(ctx, callerID, target, effectiveProvider, targetTier, toolsEnabled, policy)
 	if err != nil {
 		return nil, err
 	}
 	return a, nil
 }
 
-func (r *Resolver) acquireManagedRequestAuthByProvider(ctx context.Context, callerID, target, provider string, toolsEnabled bool, policy config.KeyPolicy) (*RequestAuth, error) {
+func (r *Resolver) acquireManagedRequestAuthByProvider(ctx context.Context, callerID, target, provider, targetTier string, toolsEnabled bool, policy config.KeyPolicy) (*RequestAuth, error) {
 	effectiveProvider := strings.ToLower(strings.TrimSpace(provider))
 	if effectiveProvider == "" {
 		effectiveProvider = "deepseek"
@@ -215,14 +220,26 @@ func (r *Resolver) acquireManagedRequestAuthByProvider(ctx context.Context, call
 		}
 	}
 
+	if effectiveProvider == "grok" {
+		if !r.Store.GrokEnabled() {
+			return nil, ErrNoProviderAccount
+		}
+		if countConfiguredAccountsForProvider(r.Store.Accounts(), "grok") == 0 {
+			return nil, ErrNoProviderAccount
+		}
+	}
+
 	tried := map[string]bool{}
 	var lastEnsureErr error
 	filter := account.AccountFilter(func(acc config.Account) bool {
+		if effectiveProvider == "grok" && targetTier != "" && !acc.MatchesGrokTier(targetTier) {
+			return false
+		}
 		return acc.MatchesPoolType(toolsEnabled) &&
 			acc.AccountProvider() == effectiveProvider &&
 			accountAllowed(policy.Accounts, acc)
 	})
-	totalAccounts := countAllowedAccountsForProvider(r.Store.Accounts(), effectiveProvider, policy.Accounts)
+	totalAccounts := countAllowedAccountsForProviderTier(r.Store.Accounts(), effectiveProvider, targetTier, policy.Accounts)
 	const maxInitialGeminiProxyWait = 15 * time.Second
 	waitedProxyCooldown := false
 
@@ -231,7 +248,7 @@ func (r *Resolver) acquireManagedRequestAuthByProvider(ctx context.Context, call
 			if lastEnsureErr != nil {
 				return nil, lastEnsureErr
 			}
-			if effectiveProvider == "gemini" || effectiveProvider == "muse" {
+			if effectiveProvider == "gemini" || effectiveProvider == "muse" || effectiveProvider == "grok" {
 				if totalAccounts == 0 {
 					return nil, ErrNoProviderAccount
 				}
@@ -256,7 +273,7 @@ func (r *Resolver) acquireManagedRequestAuthByProvider(ctx context.Context, call
 			if lastEnsureErr != nil {
 				return nil, lastEnsureErr
 			}
-			if effectiveProvider == "gemini" || effectiveProvider == "muse" {
+			if effectiveProvider == "gemini" || effectiveProvider == "muse" || effectiveProvider == "grok" {
 				if totalAccounts == 0 {
 					return nil, ErrNoProviderAccount
 				}
@@ -271,6 +288,7 @@ func (r *Resolver) acquireManagedRequestAuthByProvider(ctx context.Context, call
 			CallerID:        callerID,
 			AccountID:       acc.Identifier(),
 			TargetAccount:   target,
+			TargetTier:      targetTier,
 			Account:         acc,
 			TriedAccounts:   tried,
 			TriedProxies:    map[string]bool{},
@@ -529,6 +547,9 @@ func (r *Resolver) SwitchAccountWait(ctx context.Context, a *RequestAuth, maxWai
 		effectiveProvider = a.Account.AccountProvider()
 	}
 	baseFilter := account.AccountFilter(func(acc config.Account) bool {
+		if effectiveProvider == "grok" && a.TargetTier != "" && !acc.MatchesGrokTier(a.TargetTier) {
+			return false
+		}
 		return acc.MatchesPoolType(a.ToolsEnabled) &&
 			acc.AccountProvider() == effectiveProvider &&
 			accountAllowed(a.AllowedAccounts, acc)
@@ -706,6 +727,12 @@ func (r *Resolver) ensureManagedToken(ctx context.Context, a *RequestAuth) error
 	if a.Account.IsMuse() || a.Provider == "muse" {
 		if strings.TrimSpace(a.Account.Cookies) == "" {
 			return errors.New("muse account missing cookies")
+		}
+		return nil
+	}
+	if a.Account.IsGrok() || a.Provider == "grok" {
+		if strings.TrimSpace(a.Account.Cookies) == "" && strings.TrimSpace(a.Account.Token) == "" {
+			return errors.New("grok account missing SSO token/cookies")
 		}
 		return nil
 	}

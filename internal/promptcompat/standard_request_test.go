@@ -62,3 +62,33 @@ func TestStandardRequestCompletionPayloadSetsModelTypeFromResolvedModel(t *testi
 		})
 	}
 }
+
+type mockPromptStore struct{}
+
+func (mockPromptStore) ModelAliases() map[string]string { return nil }
+func (mockPromptStore) AutoRouteVisionEnabled() bool    { return false }
+
+func TestNormalizeOpenAIRequestPreservesReasoningPassThrough(t *testing.T) {
+	req := map[string]any{
+		"model": "grok-4.3-console",
+		"messages": []any{
+			map[string]any{"role": "user", "content": "hi"},
+		},
+		"reasoning_effort": "high",
+		"reasoning":        map[string]any{"effort": "high"},
+	}
+	stdReq, err := NormalizeOpenAIChatRequest(mockPromptStore{}, req, "trace-1")
+	if err != nil {
+		t.Fatalf("NormalizeOpenAIChatRequest failed: %v", err)
+	}
+	if !stdReq.Thinking {
+		t.Fatalf("expected Thinking=true for grok-4.3-console")
+	}
+	if stdReq.PassThrough["reasoning_effort"] != "high" {
+		t.Fatalf("expected reasoning_effort passthrough, got %#v", stdReq.PassThrough)
+	}
+	rMap, _ := stdReq.PassThrough["reasoning"].(map[string]any)
+	if rMap["effort"] != "high" {
+		t.Fatalf("expected reasoning map passthrough, got %#v", stdReq.PassThrough["reasoning"])
+	}
+}

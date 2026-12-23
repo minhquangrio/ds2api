@@ -9,6 +9,7 @@ import (
 	"ds2api/internal/auth"
 	"ds2api/internal/chathistory"
 	"ds2api/internal/config"
+	"ds2api/internal/grok"
 	"ds2api/internal/httpapi/openai/shared"
 	"ds2api/internal/mediacompat"
 	"ds2api/internal/muse"
@@ -80,13 +81,24 @@ func (h *Handler) handle(w http.ResponseWriter, r *http.Request, surface string,
 		}
 	}
 
-	result, err := muse.ExecuteImageWithRetry(r.Context(), a, h.Store, req, onSwitched)
-	if err != nil {
-		status, code := muse.MediaErrorDetail(err)
-		if session != nil {
-			session.Error(status, err.Error(), code, "", "")
+	var (
+		result  mediacompat.MediaResult
+		execErr error
+	)
+	if a.Provider == "grok" {
+		result, execErr = grok.ExecuteImageWithRetry(r.Context(), a, h.Store, req, onSwitched)
+	} else {
+		result, execErr = muse.ExecuteImageWithRetry(r.Context(), a, h.Store, req, onSwitched)
+	}
+	if execErr != nil {
+		status, code := muse.MediaErrorDetail(execErr)
+		if a.Provider == "grok" {
+			status, code = grok.MediaErrorDetail(execErr)
 		}
-		shared.WriteOpenAIErrorWithCode(w, status, err.Error(), code)
+		if session != nil {
+			session.Error(status, execErr.Error(), code, "", "")
+		}
+		shared.WriteOpenAIErrorWithCode(w, status, execErr.Error(), code)
 		return
 	}
 
@@ -116,14 +128,17 @@ func (h *Handler) prepareMediaRequest(
 		return mediacompat.ImageRequest{}, nil, false
 	}
 	target, resolved := config.ResolveModelTarget(h.Store, requested)
-	if !resolved || target.Provider != "muse" {
+	if !resolved || (target.Provider != "muse" && target.Provider != "grok") {
 		shared.WriteOpenAIErrorWithCode(w, http.StatusBadRequest,
-			"the images API is served by the muse provider; configure a muse account or use a muse model",
+			"the images API is served by the muse or grok provider; configure an account or use a supported image model",
 			"unsupported_provider")
 		return mediacompat.ImageRequest{}, nil, false
 	}
 	// Provider detection happens before auth so no DeepSeek login/PoW is used.
-	r.Header.Set("X-Ds2-Target-Provider", "muse")
+	r.Header.Set("X-Ds2-Target-Provider", target.Provider)
+	if target.Provider == "grok" {
+		r.Header.Set("X-Ds2-Target-Tier", config.GrokRequiredTier(target.Canonical))
+	}
 
 	a, err := h.Auth.Determine(r)
 	if err != nil {

@@ -70,6 +70,9 @@ func (c Config) MarshalJSON() ([]byte, error) {
 	if c.Muse.Enabled != nil || strings.TrimSpace(c.Muse.WorkerURL) != "" || strings.TrimSpace(c.Muse.Secret) != "" {
 		m["muse"] = c.Muse
 	}
+	if c.Grok.Enabled != nil || strings.TrimSpace(c.Grok.CFClearance) != "" || strings.TrimSpace(c.Grok.UserAgent) != "" || c.Grok.DynamicStatsig != nil || c.Grok.EnableNSFW != nil || c.Grok.ThinkingSummary != nil || c.Grok.ShowSearchSources != nil || c.Grok.Temporary != nil {
+		m["grok"] = c.Grok
+	}
 	if strings.TrimSpace(c.Vercel.Token) != "" || strings.TrimSpace(c.Vercel.ProjectID) != "" || strings.TrimSpace(c.Vercel.TeamID) != "" {
 		m["vercel"] = NormalizeVercelConfig(c.Vercel)
 	}
@@ -181,6 +184,10 @@ func (c *Config) UnmarshalJSON(b []byte) error {
 			if err := json.Unmarshal(v, &c.Muse); err != nil {
 				return fmt.Errorf("invalid field %q: %w", k, err)
 			}
+		case "grok":
+			if err := json.Unmarshal(v, &c.Grok); err != nil {
+				return fmt.Errorf("invalid field %q: %w", k, err)
+			}
 		case "vercel":
 			if err := json.Unmarshal(v, &c.Vercel); err != nil {
 				return fmt.Errorf("invalid field %q: %w", k, err)
@@ -242,6 +249,21 @@ func (c Config) Clone() Config {
 			Enabled:            cloneBoolPtr(c.Codex.Enabled),
 			DefaultModel:       c.Codex.DefaultModel,
 			RefreshSkewSeconds: c.Codex.RefreshSkewSeconds,
+		},
+		Muse: MuseConfig{
+			Enabled:   cloneBoolPtr(c.Muse.Enabled),
+			WorkerURL: c.Muse.WorkerURL,
+			Secret:    c.Muse.Secret,
+		},
+		Grok: GrokConfig{
+			Enabled:           cloneBoolPtr(c.Grok.Enabled),
+			CFClearance:       c.Grok.CFClearance,
+			UserAgent:         c.Grok.UserAgent,
+			DynamicStatsig:    cloneBoolPtr(c.Grok.DynamicStatsig),
+			EnableNSFW:        cloneBoolPtr(c.Grok.EnableNSFW),
+			ThinkingSummary:   cloneBoolPtr(c.Grok.ThinkingSummary),
+			ShowSearchSources: cloneBoolPtr(c.Grok.ShowSearchSources),
+			Temporary:         cloneBoolPtr(c.Grok.Temporary),
 		},
 		Vercel:           c.Vercel,
 		VercelSyncHash:   c.VercelSyncHash,

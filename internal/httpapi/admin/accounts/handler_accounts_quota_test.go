@@ -29,7 +29,7 @@ func TestGetAccountQuota_NotGemini(t *testing.T) {
 	if err := json.Unmarshal(rec.Body.Bytes(), &res); err != nil {
 		t.Fatalf("unmarshal error: %v", err)
 	}
-	if detail, _ := res["detail"].(string); detail != "仅支持查询 Gemini / Muse 账号的配额与用量" {
+	if detail, _ := res["detail"].(string); detail != "仅支持查询 Gemini / Muse / Grok 账号的配额与用量" {
 		t.Fatalf("unexpected detail: %s", detail)
 	}
 }

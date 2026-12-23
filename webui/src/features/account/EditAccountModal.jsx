@@ -27,6 +27,7 @@ export default function EditAccountModal({
 
     const isGemini = editingAccount.provider === 'gemini'
     const isMuse = editingAccount.provider === 'muse'
+    const isGrok = editingAccount.provider === 'grok'
 
     return (
         <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 backdrop-blur-sm p-4 animate-in fade-in">
@@ -69,9 +70,9 @@ export default function EditAccountModal({
                     <div>
                         <div className="flex items-center justify-between mb-1.5">
                             <label className="block text-sm font-medium">
-                                {isGemini ? 'Gemini Cookies' : isMuse ? 'Muse Session Cookies (hatch_sess)' : t('accountManager.deepseekCookiesLabel')}
+                                {isGemini ? 'Gemini Cookies' : isMuse ? 'Muse Session Cookies (hatch_sess)' : isGrok ? 'Grok SSO Token / Cookies' : t('accountManager.deepseekCookiesLabel')}
                             </label>
-                            {!isGemini && !isMuse && (
+                            {!isGemini && !isMuse && !isGrok && (
                                 <button
                                     type="button"
                                     onClick={handleCopyScript}
@@ -84,11 +85,25 @@ export default function EditAccountModal({
                         </div>
                         <textarea
                             className="input-field bg-background font-mono text-xs h-24"
-                            placeholder={isGemini ? t('accountManager.cookiesEditPlaceholder') : isMuse ? 'hatch_sess=... hoặc chuỗi cookie hoàn chỉnh từ muse.ai' : t('accountManager.deepseekCookiesPlaceholder')}
+                            placeholder={isGemini ? t('accountManager.cookiesEditPlaceholder') : isMuse ? 'hatch_sess=... hoặc chuỗi cookie hoàn chỉnh từ muse.ai' : isGrok ? 'sso=...; sso-rw=... hoặc SSO Token' : t('accountManager.deepseekCookiesPlaceholder')}
                             value={editAccount.cookies || ''}
                             onChange={e => setEditAccount({ ...editAccount, cookies: e.target.value })}
                         />
                     </div>
+                    {isGrok && (
+                        <div>
+                            <label className="block text-sm font-medium mb-1.5">{t('accountManager.grokTierLabel')}</label>
+                            <select
+                                className="input-field"
+                                value={editAccount.grok_tier || 'basic'}
+                                onChange={e => setEditAccount({ ...editAccount, grok_tier: e.target.value })}
+                            >
+                                <option value="basic">Basic (Free / Console)</option>
+                                <option value="super">Super</option>
+                                <option value="heavy">Heavy</option>
+                            </select>
+                        </div>
+                    )}
                     <div>
                         <label className="block text-sm font-medium mb-1.5">{t('accountManager.poolTypeLabel')}</label>
                         <select

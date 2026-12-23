@@ -43,7 +43,7 @@ func (h *Handler) handleVercelStreamPrepare(w http.ResponseWriter, r *http.Reque
 		r.Header.Set("X-Ds2-Target-Provider", target.Provider)
 	}
 	provider := strings.ToLower(strings.TrimSpace(r.Header.Get("X-Ds2-Target-Provider")))
-	if provider == "muse" || provider == "codex" || provider == "gemini" {
+	if provider == "muse" || provider == "codex" || provider == "gemini" || provider == "grok" {
 		// The actual Go request performs auth/quota checks. Do not acquire a
 		// DeepSeek account, upload files, or create a lease just to route it.
 		writeJSON(w, http.StatusOK, map[string]any{"route": "proxy_to_go", "provider": provider})

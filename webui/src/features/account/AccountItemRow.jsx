@@ -46,6 +46,7 @@ export default function AccountItemRow({
     const isGemini = acc.provider === 'gemini'
     const isCodex = acc.provider === 'codex' || Boolean(acc.codex_account_id)
     const isMuse = acc.provider === 'muse'
+    const isGrok = acc.provider === 'grok'
 
     const assignedProxy = proxies.find(proxy => proxy.id === acc.proxy_id)
     const runtimeUnknown = envBacked && !acc.test_status
@@ -90,11 +91,13 @@ export default function AccountItemRow({
                                     ? "bg-blue-500/10 text-blue-400 border-blue-500/25"
                                     : isMuse
                                         ? "bg-purple-500/10 text-purple-400 border-purple-500/25"
-                                        : "bg-primary/10 text-primary border-primary/25"
+                                        : isGrok
+                                            ? "bg-orange-500/10 text-orange-400 border-orange-500/25"
+                                            : "bg-primary/10 text-primary border-primary/25"
                         )}
-                        title={isCodex ? 'OpenAI ChatGPT / Codex' : isGemini ? 'Google Gemini' : isMuse ? 'Muse.ai' : 'DeepSeek'}
+                        title={isCodex ? 'OpenAI ChatGPT / Codex' : isGemini ? 'Google Gemini' : isMuse ? 'Muse.ai' : isGrok ? 'xAI Grok' : 'DeepSeek'}
                     >
-                        {isCodex ? <Zap className="w-5 h-5" /> : isGemini ? <Sparkles className="w-5 h-5" /> : isMuse ? <Palette className="w-5 h-5" /> : <Bot className="w-5 h-5" />}
+                        {isCodex ? <Zap className="w-5 h-5" /> : isGemini ? <Sparkles className="w-5 h-5" /> : isMuse ? <Palette className="w-5 h-5" /> : isGrok ? <Sparkles className="w-5 h-5" /> : <Bot className="w-5 h-5" />}
                     </div>
                     {/* Status Dot */}
                     <span
@@ -147,6 +150,10 @@ export default function AccountItemRow({
                         ) : isMuse ? (
                             <span className="px-2 py-0.5 rounded text-[10px] font-semibold bg-purple-500/15 text-purple-400 border border-purple-500/25">
                                 Muse
+                            </span>
+                        ) : isGrok ? (
+                            <span className="px-2 py-0.5 rounded text-[10px] font-semibold bg-orange-500/15 text-orange-400 border border-orange-500/25 uppercase">
+                                Grok {acc.grok_tier ? `(${acc.grok_tier})` : ''}
                             </span>
                         ) : (
                             <span className="px-2 py-0.5 rounded text-[10px] font-semibold bg-sky-500/15 text-sky-400 border border-sky-500/25">
@@ -250,11 +257,13 @@ export default function AccountItemRow({
                                 "font-mono text-[10px] px-1.5 py-0.5 rounded border",
                                 isMuse
                                     ? "bg-purple-500/10 text-purple-400 border-purple-500/20"
-                                    : (acc.has_cookies || !acc.has_password)
-                                        ? "bg-emerald-500/10 text-emerald-400 border-emerald-500/20"
-                                        : "bg-slate-500/10 text-slate-400 border-slate-500/20"
+                                    : isGrok
+                                        ? "bg-orange-500/10 text-orange-400 border-orange-500/20"
+                                        : (acc.has_cookies || !acc.has_password)
+                                            ? "bg-emerald-500/10 text-emerald-400 border-emerald-500/20"
+                                            : "bg-slate-500/10 text-slate-400 border-slate-500/20"
                             )}>
-                                {isMuse ? 'Session Cookie' : (acc.has_cookies || !acc.has_password) ? t('accountManager.cookieAuthBadge') : t('accountManager.passwordAuthBadge')}
+                                {isMuse ? 'Session Cookie' : isGrok ? 'SSO Token' : (acc.has_cookies || !acc.has_password) ? t('accountManager.cookieAuthBadge') : t('accountManager.passwordAuthBadge')}
                             </span>
                         )}
 
@@ -361,18 +370,17 @@ export default function AccountItemRow({
                     <span className="hidden sm:inline">{testing[id] ? t('actions.testing') : t('accountManager.refreshSession')}</span>
                 </button>
 
-                {/* Quota Button: Gemini reads its own quota API, Muse reads the
-                    worker's Settings → Usage panel. */}
-                {(isGemini || isMuse) && (
+                {/* Quota Button: Gemini, Muse, and Grok */}
+                {(isGemini || isMuse || isGrok) && (
                     <button
                         type="button"
                         onClick={() => onViewQuota && onViewQuota(acc)}
                         className="flex items-center gap-1 px-2 py-1 text-xs font-medium border border-purple-500/30 bg-purple-500/10 text-purple-300 hover:bg-purple-500/20 rounded-lg transition-colors shadow-xs"
-                        title={isMuse ? t('accountManager.quota.museButton') : t('accountManager.quota.button')}
+                        title={isMuse ? t('accountManager.quota.museButton') : isGrok ? t('accountManager.quota.grokButton') : t('accountManager.quota.button')}
                     >
                         <Gauge className="w-3 h-3 text-purple-400" />
                         <span className="hidden sm:inline">
-                            {isMuse ? t('accountManager.quota.museButton') : t('accountManager.quota.button')}
+                            {isMuse ? t('accountManager.quota.museButton') : isGrok ? t('accountManager.quota.grokButton') : t('accountManager.quota.button')}
                         </span>
                     </button>
                 )}

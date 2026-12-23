@@ -31,6 +31,7 @@ const {
   trimContinuationOverlap,
   isCodexRequest,
   isMuseRequest,
+  isGrokRequest,
 } = handler.__test;
 
 function createMockResponse() {
@@ -1136,6 +1137,15 @@ test('muse requests bypass the Node DeepSeek stream path', () => {
 
   // DeepSeek models stay on Node path.
   assert.equal(isMuseRequest({ headers: {} }, { model: 'deepseek-chat' }), false);
+});
+
+test('grok requests bypass the Node DeepSeek stream path', () => {
+  assert.equal(isGrokRequest({ headers: { 'x-ds2-target-provider': 'grok' } }, {}), true);
+  assert.equal(isGrokRequest({ headers: { 'x-provider': 'grok' } }, {}), true);
+  assert.equal(isGrokRequest({ headers: {} }, { model: 'grok-4.20-auto' }), true);
+  assert.equal(isGrokRequest({ headers: {} }, { model: 'grok-4.3-console' }), true);
+  assert.equal(isGrokRequest({ headers: {} }, { model: 'grok/custom' }), true);
+  assert.equal(isGrokRequest({ headers: {} }, { model: 'deepseek-chat' }), false);
 });
 
 test('prepare proxy_to_go route forwards request to Go directly', async () => {

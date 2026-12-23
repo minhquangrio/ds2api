@@ -18,6 +18,7 @@ import (
 	"ds2api/internal/completionruntime"
 	"ds2api/internal/config"
 	"ds2api/internal/geminiweb"
+	"ds2api/internal/grok"
 	"ds2api/internal/httpapi/openai/history"
 	"ds2api/internal/httpapi/openai/shared"
 	"ds2api/internal/httpapi/requestbody"
@@ -87,6 +88,9 @@ func (h *Handler) handleGeminiDirect(w http.ResponseWriter, r *http.Request, str
 	target, _ := config.ResolveModelTarget(h.Store, routeModel)
 	if target.Provider != "" {
 		r.Header.Set("X-Ds2-Target-Provider", target.Provider)
+		if target.Provider == "grok" {
+			r.Header.Set("X-Ds2-Target-Tier", config.GrokRequiredTier(target.Canonical))
+		}
 	}
 	a, err := h.Auth.Determine(r)
 	if err != nil {
@@ -165,6 +169,45 @@ func (h *Handler) handleGeminiDirect(w http.ResponseWriter, r *http.Request, str
 		writeJSON(w, http.StatusOK, buildGeminiGenerateContentResponseFromTurn(turn))
 		return true
 	}
+	if a.Provider == "grok" {
+		onSwitched := func(id string) {
+			if historySession != nil {
+				historySession.SetAccountID(id)
+			}
+		}
+		if stream {
+			turn, streamErr := grok.ExecuteStreamTurnWithRetry(r.Context(), a, h.Store, stdReq, w, grok.StreamGeminiContentWithTurn, onSwitched)
+			if streamErr != nil {
+				status, code := grok.ErrorDetail(turn, streamErr)
+				config.Logger.Warn("[grok] stream error", "error", streamErr)
+				if historySession != nil {
+					historySession.ErrorTurn(status, streamErr.Error(), code, turn)
+				}
+				if !grok.StreamCommitted(streamErr) {
+					writeGeminiError(w, status, streamErr.Error())
+				}
+				return true
+			}
+			if historySession != nil {
+				historySession.SuccessTurn(http.StatusOK, turn, responsehistory.GenericUsage(turn))
+			}
+			return true
+		}
+		turn, err := grok.ExecuteTurnWithRetry(r.Context(), a, h.Store, stdReq, onSwitched)
+		if err != nil {
+			status, code := grok.ErrorDetail(turn, err)
+			if historySession != nil {
+				historySession.ErrorTurn(status, err.Error(), code, turn)
+			}
+			writeGeminiError(w, status, err.Error())
+			return true
+		}
+		if historySession != nil {
+			historySession.SuccessTurn(http.StatusOK, turn, responsehistory.GenericUsage(turn))
+		}
+		writeJSON(w, http.StatusOK, buildGeminiGenerateContentResponseFromTurn(turn))
+		return true
+	}
 	if a.Provider == "codex" {
 		client, err := codex.DefaultRuntime().GetClient(r.Context(), a.Account, h.Store)
 		if err != nil {
@@ -202,6 +245,45 @@ func (h *Handler) handleGeminiDirect(w http.ResponseWriter, r *http.Request, str
 		writeJSON(w, http.StatusOK, buildGeminiGenerateContentResponseFromTurn(turn))
 		return true
 	}
+	if a.Provider == "grok" {
+		onSwitched := func(id string) {
+			if historySession != nil {
+				historySession.SetAccountID(id)
+			}
+		}
+		if stream {
+			turn, streamErr := grok.ExecuteStreamTurnWithRetry(r.Context(), a, h.Store, stdReq, w, grok.StreamGeminiContentWithTurn, onSwitched)
+			if streamErr != nil {
+				status, code := grok.ErrorDetail(turn, streamErr)
+				config.Logger.Warn("[grok] stream error", "error", streamErr)
+				if historySession != nil {
+					historySession.ErrorTurn(status, streamErr.Error(), code, turn)
+				}
+				if !grok.StreamCommitted(streamErr) {
+					writeGeminiError(w, status, streamErr.Error())
+				}
+				return true
+			}
+			if historySession != nil {
+				historySession.SuccessTurn(http.StatusOK, turn, responsehistory.GenericUsage(turn))
+			}
+			return true
+		}
+		turn, err := grok.ExecuteTurnWithRetry(r.Context(), a, h.Store, stdReq, onSwitched)
+		if err != nil {
+			status, code := grok.ErrorDetail(turn, err)
+			if historySession != nil {
+				historySession.ErrorTurn(status, err.Error(), code, turn)
+			}
+			writeGeminiError(w, status, err.Error())
+			return true
+		}
+		if historySession != nil {
+			historySession.SuccessTurn(http.StatusOK, turn, responsehistory.GenericUsage(turn))
+		}
+		writeJSON(w, http.StatusOK, buildGeminiGenerateContentResponseFromTurn(turn))
+		return true
+	}
 	if a.Provider == "muse" {
 		onSwitched := func(id string) {
 			if historySession != nil {
@@ -229,6 +311,45 @@ func (h *Handler) handleGeminiDirect(w http.ResponseWriter, r *http.Request, str
 		turn, err := muse.ExecuteTurnWithRetry(r.Context(), a, h.Store, stdReq, onSwitched)
 		if err != nil {
 			status, code := muse.ErrorDetail(turn, err)
+			if historySession != nil {
+				historySession.ErrorTurn(status, err.Error(), code, turn)
+			}
+			writeGeminiError(w, status, err.Error())
+			return true
+		}
+		if historySession != nil {
+			historySession.SuccessTurn(http.StatusOK, turn, responsehistory.GenericUsage(turn))
+		}
+		writeJSON(w, http.StatusOK, buildGeminiGenerateContentResponseFromTurn(turn))
+		return true
+	}
+	if a.Provider == "grok" {
+		onSwitched := func(id string) {
+			if historySession != nil {
+				historySession.SetAccountID(id)
+			}
+		}
+		if stream {
+			turn, streamErr := grok.ExecuteStreamTurnWithRetry(r.Context(), a, h.Store, stdReq, w, grok.StreamGeminiContentWithTurn, onSwitched)
+			if streamErr != nil {
+				status, code := grok.ErrorDetail(turn, streamErr)
+				config.Logger.Warn("[grok] stream error", "error", streamErr)
+				if historySession != nil {
+					historySession.ErrorTurn(status, streamErr.Error(), code, turn)
+				}
+				if !grok.StreamCommitted(streamErr) {
+					writeGeminiError(w, status, streamErr.Error())
+				}
+				return true
+			}
+			if historySession != nil {
+				historySession.SuccessTurn(http.StatusOK, turn, responsehistory.GenericUsage(turn))
+			}
+			return true
+		}
+		turn, err := grok.ExecuteTurnWithRetry(r.Context(), a, h.Store, stdReq, onSwitched)
+		if err != nil {
+			status, code := grok.ErrorDetail(turn, err)
 			if historySession != nil {
 				historySession.ErrorTurn(status, err.Error(), code, turn)
 			}

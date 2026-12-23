@@ -19,9 +19,20 @@ type providerAvailability interface {
 	MuseEnabled() bool
 }
 
+type grokAvailability interface {
+	GrokEnabled() bool
+}
+
 func (h *ModelsHandler) ListModels(w http.ResponseWriter, _ *http.Request) {
+	var excluded []string
 	if reader, ok := h.Store.(providerAvailability); ok && !reader.MuseEnabled() {
-		WriteJSON(w, http.StatusOK, config.OpenAIModelsResponseExcludingOwners("muse"))
+		excluded = append(excluded, "muse")
+	}
+	if reader, ok := h.Store.(grokAvailability); ok && !reader.GrokEnabled() {
+		excluded = append(excluded, "xai")
+	}
+	if len(excluded) > 0 {
+		WriteJSON(w, http.StatusOK, config.OpenAIModelsResponseExcludingOwners(excluded...))
 		return
 	}
 	WriteJSON(w, http.StatusOK, config.OpenAIModelsResponse())
