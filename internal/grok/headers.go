@@ -50,29 +50,114 @@ type ParsedCredentials struct {
 	UserID       string
 }
 
-// ParseSSOToken parses either a bare SSO token, "sso=<tok>", a full browser
-// cookie string, or a JSON object containing sso/token/cookies.
-func ParseSSOToken(raw string) ParsedCredentials {
+type cookiePair struct {
+	Name  string `json:"name"`
+	Value string `json:"value"`
+}
+
+func sanitizeCookieHeaderValue(s string) string {
+	var b strings.Builder
+	b.Grow(len(s))
+	for i := 0; i < len(s); i++ {
+		c := s[i]
+		if c == ' ' || (c >= 0x21 && c <= 0x7e) {
+			b.WriteByte(c)
+		}
+	}
+	return strings.TrimSpace(b.String())
+}
+
+func parseCookiePairsFromText(s string) (pairs []cookiePair, bare string) {
+	if len(s) >= 7 && strings.EqualFold(s[:7], "cookie:") {
+		s = strings.TrimSpace(s[7:])
+	}
+	if !strings.ContainsAny(s, "=;\r\n") {
+		if strings.HasPrefix(s, "[") || strings.HasPrefix(s, "{") {
+			return nil, ""
+		}
+		tok := sanitizeCookieHeaderValue(strings.TrimSpace(strings.TrimPrefix(s, "Bearer ")))
+		return nil, tok
+	}
+	for _, segment := range strings.FieldsFunc(s, func(r rune) bool {
+		return r == ';' || r == '\r' || r == '\n'
+	}) {
+		part := strings.TrimSpace(segment)
+		if part == "" {
+			continue
+		}
+		eq := strings.IndexByte(part, '=')
+		if eq <= 0 {
+			continue
+		}
+		k := sanitizeCookieHeaderValue(part[:eq])
+		v := sanitizeCookieHeaderValue(part[eq+1:])
+		if k == "" {
+			continue
+		}
+		pairs = append(pairs, cookiePair{Name: k, Value: v})
+	}
+	return pairs, ""
+}
+
+func extractCookiePairs(raw string) (pairs []cookiePair, bare string) {
 	s := strings.TrimSpace(raw)
 	if s == "" {
-		return ParsedCredentials{}
+		return nil, ""
+	}
+	if strings.HasPrefix(s, "[") && strings.HasSuffix(s, "]") {
+		var entries []cookiePair
+		if err := json.Unmarshal([]byte(s), &entries); err == nil {
+			for _, e := range entries {
+				k := sanitizeCookieHeaderValue(e.Name)
+				v := sanitizeCookieHeaderValue(e.Value)
+				if k == "" || v == "" || strings.ContainsAny(k, "=;") {
+					continue
+				}
+				pairs = append(pairs, cookiePair{Name: k, Value: v})
+			}
+			return pairs, ""
+		}
 	}
 	if strings.HasPrefix(s, "{") && strings.HasSuffix(s, "}") {
 		var obj map[string]any
 		if err := json.Unmarshal([]byte(s), &obj); err == nil {
-			for _, key := range []string{"cookies", "cookie", "sso", "token", "value"} {
-				if v, ok := obj[key].(string); ok && strings.TrimSpace(v) != "" {
-					s = strings.TrimSpace(v)
-					break
+			if name, _ := obj["name"].(string); strings.TrimSpace(name) != "" {
+				if val, _ := obj["value"].(string); strings.TrimSpace(val) != "" {
+					k := sanitizeCookieHeaderValue(name)
+					v := sanitizeCookieHeaderValue(val)
+					if k != "" && v != "" && !strings.ContainsAny(k, "=;") {
+						return []cookiePair{{Name: k, Value: v}}, ""
+					}
 				}
 			}
+			for _, key := range []string{"cookies", "cookie", "token", "value"} {
+				if v, ok := obj[key].(string); ok && strings.TrimSpace(v) != "" {
+					return parseCookiePairsFromText(strings.TrimSpace(v))
+				}
+			}
+			for k, rawVal := range obj {
+				v, ok := rawVal.(string)
+				if !ok {
+					continue
+				}
+				nk := sanitizeCookieHeaderValue(k)
+				nv := sanitizeCookieHeaderValue(v)
+				if nk != "" && nv != "" && !strings.ContainsAny(nk, "=;") {
+					pairs = append(pairs, cookiePair{Name: nk, Value: nv})
+				}
+			}
+			return pairs, ""
 		}
 	}
+	return parseCookiePairsFromText(s)
+}
 
-	// Single bare token without '=' or ';'
-	if !strings.Contains(s, "=") && !strings.Contains(s, ";") {
-		tok := strings.TrimSpace(strings.TrimPrefix(s, "Bearer "))
-		return ParsedCredentials{SSOToken: tok}
+// ParseSSOToken parses either a bare SSO token, "sso=<tok>", a full browser
+// cookie string, a Cookie-Editor JSON array, or a JSON object containing sso/token/cookies.
+func ParseSSOToken(raw string) ParsedCredentials {
+	pairs, bare := extractCookiePairs(raw)
+	if bare != "" {
+		return ParsedCredentials{SSOToken: bare}
 	}
 
 	var (
@@ -82,19 +167,9 @@ func ParseSSOToken(raw string) ParsedCredentials {
 		userID      string
 		extras      []string
 	)
-	for _, part := range strings.Split(s, ";") {
-		part = strings.TrimSpace(part)
-		if part == "" {
-			continue
-		}
-		eq := strings.IndexByte(part, '=')
-		if eq <= 0 {
-			continue
-		}
-		k := strings.TrimSpace(part[:eq])
-		v := strings.TrimSpace(part[eq+1:])
-		lk := strings.ToLower(k)
-		switch lk {
+	for _, p := range pairs {
+		v := strings.ReplaceAll(p.Value, ";", "")
+		switch strings.ToLower(p.Name) {
 		case "sso":
 			ssoTok = v
 		case "sso-rw":
@@ -103,9 +178,9 @@ func ParseSSOToken(raw string) ParsedCredentials {
 			cfClearance = v
 		case "x-userid":
 			userID = v
-			extras = append(extras, k+"="+v)
+			extras = append(extras, p.Name+"="+v)
 		default:
-			extras = append(extras, k+"="+v)
+			extras = append(extras, p.Name+"="+v)
 		}
 	}
 	if ssoTok == "" {
@@ -122,25 +197,25 @@ func ParseSSOToken(raw string) ParsedCredentials {
 // BuildSSOCookie constructs the Cookie header with sso, sso-rw, extra cookies, and cf_clearance.
 func BuildSSOCookie(creds ParsedCredentials, globalCFClearance string) string {
 	var parts []string
-	if creds.SSOToken != "" {
-		parts = append(parts, "sso="+creds.SSOToken, "sso-rw="+creds.SSOToken)
+	if tok := sanitizeCookieHeaderValue(creds.SSOToken); tok != "" {
+		parts = append(parts, "sso="+tok, "sso-rw="+tok)
 	}
-	if creds.ExtraCookies != "" {
-		parts = append(parts, creds.ExtraCookies)
+	if extra := sanitizeCookieHeaderValue(creds.ExtraCookies); extra != "" {
+		parts = append(parts, extra)
 	}
-	effCF := strings.TrimSpace(creds.CFClearance)
+	effCF := sanitizeCookieHeaderValue(creds.CFClearance)
 	if effCF == "" {
-		effCF = strings.TrimSpace(globalCFClearance)
+		effCF = sanitizeCookieHeaderValue(globalCFClearance)
 	}
 	if effCF != "" {
 		// Replace any existing cf_clearance in ExtraCookies if needed
 		joined := strings.Join(parts, "; ")
 		if cfClearanceRe.MatchString(joined) {
-			return cfClearanceRe.ReplaceAllString(joined, "${1}cf_clearance="+effCF)
+			return sanitizeCookieHeaderValue(cfClearanceRe.ReplaceAllString(joined, "${1}cf_clearance="+effCF))
 		}
 		parts = append(parts, "cf_clearance="+effCF)
 	}
-	return strings.Join(parts, "; ")
+	return sanitizeCookieHeaderValue(strings.Join(parts, "; "))
 }
 
 func randomASCII(chars string, n int) string {

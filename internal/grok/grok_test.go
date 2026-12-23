@@ -30,6 +30,22 @@ func TestParseSSOTokenAndCookieBuilder(t *testing.T) {
 	if fromJSON.SSOToken != "json-tok" {
 		t.Fatalf("unexpected JSON parsed sso token: %+v", fromJSON)
 	}
+
+	cookieEditorJSON := `[
+		{"domain": ".grok.com", "name": "sso", "value": "editor-sso\n"},
+		{"domain": ".grok.com", "name": "sso-rw", "value": "editor-sso"},
+		{"domain": ".grok.com", "name": "cf_clearance", "value": "cf-editor"},
+		{"domain": ".grok.com", "name": "x-userid", "value": "uid99"},
+		{"domain": ".grok.com", "name": "htjs_sesh", "value": "sess=1"}
+	]`
+	fromEditor := ParseSSOToken(cookieEditorJSON)
+	if fromEditor.SSOToken != "editor-sso" || fromEditor.CFClearance != "cf-editor" || fromEditor.UserID != "uid99" {
+		t.Fatalf("unexpected Cookie-Editor JSON parse: %+v", fromEditor)
+	}
+	editorHeader := BuildSSOCookie(fromEditor, "global-cf")
+	if strings.ContainsAny(editorHeader, "\r\n") || !strings.Contains(editorHeader, "sso=editor-sso") || !strings.Contains(editorHeader, "cf_clearance=cf-editor") || !strings.Contains(editorHeader, "htjs_sesh=sess=1") {
+		t.Fatalf("unexpected built Cookie-Editor header: %q", editorHeader)
+	}
 }
 
 func TestStreamAdapterParsesThinkingCitationsAndSources(t *testing.T) {
