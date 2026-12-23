@@ -3,6 +3,7 @@ package grok
 import (
 	"context"
 	"errors"
+	"fmt"
 	"net/http"
 	"os"
 	"strconv"
@@ -45,12 +46,22 @@ func grokRetryCeiling(store any) int {
 	return n
 }
 
-func switchAfterThrottle(ctx context.Context, a *auth.RequestAuth, attempt int, op string) bool {
+func switchAfterThrottle(ctx context.Context, a *auth.RequestAuth, attempt int, op string, err error) bool {
 	config.Logger.Warn("[grok_retry] upstream throttle detected",
-		"op", op, "account", a.AccountID, "attempt", attempt+1)
+		"op", op, "account", a.AccountID, "attempt", attempt+1, "error", err)
 	a.CoolDown(grokCooldownDuration())
 	DefaultRuntime().EvictClient(a.AccountID)
 	return a.SwitchAccount(ctx)
+}
+
+func handleRetryExhausted(a *auth.RequestAuth, op string, attempt, maxAttempts int, err error) error {
+	config.Logger.Warn("[grok_retry] grok request failed",
+		"op", op, "account", a.AccountID, "attempt", attempt+1, "error", err)
+	if IsAuthError(err) || maxAttempts <= 1 {
+		return err
+	}
+	a.CoolDown(grokCooldownDuration())
+	return fmt.Errorf("%w: %v", ErrAllGrokAccountsCoolingDown, err)
 }
 
 func executeWithAccountRotation[T any](
@@ -77,11 +88,10 @@ func executeWithAccountRotation[T any](
 			return value, execErr
 		}
 		if attempt+1 >= maxAttempts {
-			a.CoolDown(grokCooldownDuration())
-			return value, ErrAllGrokAccountsCoolingDown
+			return value, handleRetryExhausted(a, op, attempt, maxAttempts, execErr)
 		}
-		if !switchAfterThrottle(ctx, a, attempt, op) {
-			return value, ErrAllGrokAccountsCoolingDown
+		if !switchAfterThrottle(ctx, a, attempt, op, execErr) {
+			return value, fmt.Errorf("%w: %v", ErrAllGrokAccountsCoolingDown, execErr)
 		}
 		if onAccountSwitched != nil {
 			onAccountSwitched(a.AccountID)
@@ -219,11 +229,10 @@ func ExecuteStreamTurnWithRetry(
 			return turn, streamErr
 		}
 		if attempt+1 >= maxAttempts {
-			a.CoolDown(grokCooldownDuration())
-			return turn, ErrAllGrokAccountsCoolingDown
+			return turn, handleRetryExhausted(a, "stream", attempt, maxAttempts, streamErr)
 		}
-		if !switchAfterThrottle(ctx, a, attempt, "stream") {
-			return turn, ErrAllGrokAccountsCoolingDown
+		if !switchAfterThrottle(ctx, a, attempt, "stream", streamErr) {
+			return turn, fmt.Errorf("%w: %v", ErrAllGrokAccountsCoolingDown, streamErr)
 		}
 		if onAccountSwitched != nil {
 			onAccountSwitched(a.AccountID)
