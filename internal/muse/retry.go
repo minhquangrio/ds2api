@@ -3,6 +3,7 @@ package muse
 import (
 	"context"
 	"errors"
+	"fmt"
 	"net/http"
 	"os"
 	"strconv"
@@ -62,7 +63,7 @@ func ExecuteTurnWithRetry(
 	stdReq promptcompat.StandardRequest,
 	onAccountSwitched func(newAccountID string),
 ) (assistantturn.Turn, error) {
-	return executeWithAccountRotation(ctx, a, store, "turn", func(client *Client) (assistantturn.Turn, error) {
+	return executeWithAccountRotation(ctx, a, store, "turn", IsAccountRetryableError, func(client *Client) (assistantturn.Turn, error) {
 		return ExecuteTurn(ctx, client, stdReq)
 	}, onAccountSwitched)
 }
@@ -144,15 +145,15 @@ func ExecuteStreamTurnWithRetry(ctx context.Context, a *auth.RequestAuth, store 
 		if cw.committed {
 			return turn, &committedStreamError{streamErr}
 		}
-		if !IsThrottledError(streamErr) || !a.UseConfigToken || a.TargetAccount != "" {
+		if !IsAccountRetryableError(streamErr) || !a.UseConfigToken || a.TargetAccount != "" {
 			return turn, streamErr
 		}
 		if attempt+1 >= maxAttempts {
 			a.CoolDown(museCooldownDuration())
-			return turn, ErrAllMuseAccountsCoolingDown
+			return turn, fmt.Errorf("%w: %v", ErrAllMuseAccountsCoolingDown, streamErr)
 		}
 		if !switchAfterThrottle(ctx, a, attempt, "stream") {
-			return turn, ErrAllMuseAccountsCoolingDown
+			return turn, fmt.Errorf("%w: %v", ErrAllMuseAccountsCoolingDown, streamErr)
 		}
 		if onAccountSwitched != nil {
 			onAccountSwitched(a.AccountID)

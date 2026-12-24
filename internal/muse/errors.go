@@ -47,3 +47,24 @@ func IsAuthError(err error) bool {
 		strings.Contains(msg, "missing muse session cookies") ||
 		strings.Contains(msg, "invalid cookie")
 }
+
+// IsAccountRetryableError reports whether a pre-output chat failure is tied to
+// the selected Muse account/VM session (429, 401, or 502/503/504 from worker)
+// and should cool down that account, rotate to another Muse account, or fall
+// back to another provider if the Muse pool is exhausted.
+func IsAccountRetryableError(err error) bool {
+	if err == nil {
+		return false
+	}
+	if IsThrottledError(err) || IsAuthError(err) {
+		return true
+	}
+	msg := strings.ToLower(err.Error())
+	return strings.Contains(msg, "(502)") ||
+		strings.Contains(msg, "(503)") ||
+		strings.Contains(msg, "(504)") ||
+		strings.Contains(msg, "session assignment was not confirmed") ||
+		strings.Contains(msg, "session_unavailable") ||
+		strings.Contains(msg, "vm_unavailable") ||
+		strings.Contains(msg, "hatch subscription")
+}

@@ -3,6 +3,7 @@ package muse
 import (
 	"context"
 	"errors"
+	"fmt"
 	"net/http"
 
 	"ds2api/internal/auth"
@@ -10,19 +11,23 @@ import (
 )
 
 // executeWithAccountRotation is the single Muse rotation rule shared by every
-// transport: acquire a client, run one operation, and switch account only on an
-// upstream throttle while nothing has been sent to the caller yet. Text turns,
-// image calls and video submits all go through here so the cooldown, ceiling and
-// caller allowlist behaviour can never drift between media types.
+// transport: acquire a client, run one operation, and switch account while
+// nothing has been sent to the caller yet. Text turns rotate on per-account
+// throttles, auth rejections, and 502/503/504 session/VM failures; media calls
+// stay restricted to throttles to avoid duplicate billing.
 func executeWithAccountRotation[T any](
 	ctx context.Context,
 	a *auth.RequestAuth,
 	store any,
 	op string,
+	shouldRotate func(error) bool,
 	run func(*Client) (T, error),
 	onAccountSwitched func(newAccountID string),
 ) (T, error) {
 	var zero T
+	if shouldRotate == nil {
+		shouldRotate = IsThrottledError
+	}
 	maxAttempts := museRetryCeiling(store)
 
 	for attempt := 0; attempt < maxAttempts; attempt++ {
@@ -34,15 +39,15 @@ func executeWithAccountRotation[T any](
 		if execErr == nil {
 			return value, nil
 		}
-		if !IsThrottledError(execErr) || !a.UseConfigToken || a.TargetAccount != "" {
+		if !shouldRotate(execErr) || !a.UseConfigToken || a.TargetAccount != "" {
 			return value, execErr
 		}
 		if attempt+1 >= maxAttempts {
 			a.CoolDown(museCooldownDuration())
-			return value, ErrAllMuseAccountsCoolingDown
+			return value, fmt.Errorf("%w: %v", ErrAllMuseAccountsCoolingDown, execErr)
 		}
 		if !switchAfterThrottle(ctx, a, attempt, op) {
-			return value, ErrAllMuseAccountsCoolingDown
+			return value, fmt.Errorf("%w: %v", ErrAllMuseAccountsCoolingDown, execErr)
 		}
 		if onAccountSwitched != nil {
 			onAccountSwitched(a.AccountID)
@@ -61,7 +66,7 @@ func ExecuteImageWithRetry(
 	req mediacompat.ImageRequest,
 	onAccountSwitched func(newAccountID string),
 ) (mediacompat.MediaResult, error) {
-	return executeWithAccountRotation(ctx, a, store, "image", func(client *Client) (mediacompat.MediaResult, error) {
+	return executeWithAccountRotation(ctx, a, store, "image", IsThrottledError, func(client *Client) (mediacompat.MediaResult, error) {
 		return client.ExecuteImage(ctx, req)
 	}, onAccountSwitched)
 }
@@ -74,7 +79,7 @@ func ExecuteVideoCreateWithRetry(
 	req mediacompat.VideoRequest,
 	onAccountSwitched func(newAccountID string),
 ) (mediacompat.VideoTask, error) {
-	return executeWithAccountRotation(ctx, a, store, "video", func(client *Client) (mediacompat.VideoTask, error) {
+	return executeWithAccountRotation(ctx, a, store, "video", IsThrottledError, func(client *Client) (mediacompat.VideoTask, error) {
 		return client.CreateVideo(ctx, req)
 	}, onAccountSwitched)
 }
