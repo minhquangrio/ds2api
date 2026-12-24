@@ -36,6 +36,21 @@ func (h *Handler) updateSettings(w http.ResponseWriter, r *http.Request) {
 	expertPromptSegEnabledSet := hasNestedSettingsKey(req, "expert_prompt_segment", "enabled")
 	expertPromptSegMaxCharsSet := hasNestedSettingsKey(req, "expert_prompt_segment", "max_chars")
 	autoRouteVisionEnabledSet := hasNestedSettingsKey(req, "auto_route_vision", "enabled")
+	modelRoutes, modelRoutesSet, err := parseModelRoutesUpdate(req)
+	if err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"detail": err.Error()})
+		return
+	}
+	if modelRoutesSet {
+		effectiveAliases := h.Store.Snapshot().ModelAliases
+		if aliasMap != nil {
+			effectiveAliases = aliasMap
+		}
+		if err := config.ValidateModelRoutes(modelRoutes, effectiveAliases); err != nil {
+			writeJSON(w, http.StatusBadRequest, map[string]any{"detail": err.Error()})
+			return
+		}
+	}
 	grokCfg := parseGrokSettingsUpdate(req)
 
 	if err := h.Store.Update(func(c *config.Config) error {
@@ -112,6 +127,9 @@ func (h *Handler) updateSettings(w http.ResponseWriter, r *http.Request) {
 		}
 		if aliasMap != nil {
 			c.ModelAliases = aliasMap
+		}
+		if modelRoutesSet {
+			c.ModelRoutes = modelRoutes
 		}
 		return nil
 	}); err != nil {

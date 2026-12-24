@@ -751,3 +751,18 @@ expert（pro）模型本身不会收到任何 `ref_file_ids` 或 inline 文件�
    - 进程内媒体任务与 blob 分别使用 `grok_img_`、`grok_m_`、`grok_vid_` 前缀，与 Muse 共享 `/v1/images/*` 和 `/v1/videos/*` 路由且互不干扰。
    - 管理端支持 `/admin/accounts/{identifier}/quota`（查询 `grok.com/rest/rate-limits` 五模式配额）与 `/admin/accounts/{identifier}/grok/nsfw`（gRPC-Web 接受 ToS、设置生日与开启 NSFW）。
    - Vercel / Node 路径 (`internal/js/chat-stream/index.js` 與 `vercel_stream.go`) 对 `grok` 请求直接返回 `proxy_to_go`，绕过 DeepSeek PoW 流程。
+
+## 19. 多模型加权分流与跨 Provider 回退 (`model_routes`)
+
+1. **配置与优先顺序 (`internal/config/model_routes.go`, `internal/modelroute/router.go`)**：
+   - `model_routes` 按客户端请求的模型名（例如 `gemini-flash-lite-nothinking`）配置加权目标列表 `[{ "model": "...", "weight": N }]`。
+   - 校验要求总权重 `> 0`、单分支 `weight >= 0`（`0` 可用于临时关闭分支）、目标列表不可重复且每个目标必须能静态解析为有效模型或别名（不允许路由规则间嵌套引用）。
+   - 在运行时请求分发阶段，`modelroute.BuildPlan` 优先匹配 `model_routes`（从而允许覆盖 `gemini-flash-lite-nothinking` 这类直连模型）；静态目录查询与 API Key allowlist 规范化仍保持确定性。
+
+2. **单次解析、平滑加权轮询与回退 (`internal/auth/route.go`, `internal/modelroute/http.go`)**：
+   - 每个 HTTP 请求只在入口处通过 `modelroute.BuildPlan` 解析一次有序候选列表：主目标使用平滑加权轮询（Smooth Weighted Round-Robin）选出，其余正权重分支按权重降序作为回退候选。
+   - 标准化阶段使用 `NormalizeOpenAIChatRequestWithTarget` / `NormalizeOpenAIResponsesRequestWithTarget` / `normalizeGeminiRequestWithTarget` / `normalizeClaudeRequestWithTarget`，保留 `RequestedModel` 与 `ResponseModel` 为客户端原始请求模型名，仅将实际执行模型 `ResolvedModel` 及思考开关切换到当前选中的目标模型。
+   - API Key 模型白名单校验（`EnforceKeyModelQuota`）按客户端请求的静态规范模型名（`Plan.QuotaModel`）检查，因此被授权访问 `gemini-flash-lite-nothinking` 的 Key 在分流或回退到 `muse-chat-nothinking` 时不会被误拦 403。
+   - 获取账号时（`DetermineRouteFrom`），若规则包含多个候选分支，会先按候选顺序做非阻塞池获取（`Pool.Acquire`），从而在某一池（如 Gemini）无空闲槽位或代理冷却时立即溢出到 Muse 等健康池；若全部候选池均繁忙，再按顺序回退到阻塞等待（`Pool.AcquireWait`）。
+   - 上游执行阶段若在向客户端提交任何流字节之前遭遇池级耗尽/不可用错误（如 `geminiweb.ErrAllGeminiAccountsCoolingDown`、`muse.ErrAllMuseAccountsCoolingDown`、`muse.ErrMuseWorkerUnavailable`），OpenAI Chat / Responses、Claude Messages 与 Gemini GenerateContent 入口会释放旧账号并自动切换到同规则中的下一分支重试。
+   - Vercel 流式准备入口（`handleVercelStreamPrepare`）同样使用 `modelroute.BuildPlan`：命中非 DeepSeek 目标时返回 `proxy_to_go` 交由 Go 主链路执行统一分流与回退；若混合配置了 DeepSeek 目标并在 prepare 阶段选中且成功获取 DeepSeek 账号，则直接准备 DeepSeek stream lease，否则回退并交由 Go 处理。

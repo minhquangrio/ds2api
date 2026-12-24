@@ -19,6 +19,7 @@ func (h *Handler) getConfig(w http.ResponseWriter, _ *http.Request) {
 		"env_writeback_enabled": h.Store.IsEnvWritebackEnabled(),
 		"config_path":           h.Store.ConfigPath(),
 		"model_aliases":         snap.ModelAliases,
+		"model_routes":          snap.ModelRoutes,
 		"elastic_pool": map[string]any{
 			"enabled":          snap.ElasticPool.Enabled,
 			"per_pool":         snap.ElasticPool.PerPool,

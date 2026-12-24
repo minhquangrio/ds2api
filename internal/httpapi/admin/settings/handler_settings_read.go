@@ -13,6 +13,14 @@ func (h *Handler) getSettings(w http.ResponseWriter, _ *http.Request) {
 	snap := h.Store.Snapshot()
 	recommended := defaultRuntimeRecommended(len(snap.Accounts), h.Store.RuntimeAccountMaxInflight())
 	needsSync := config.IsVercel() && snap.VercelSyncHash != "" && snap.VercelSyncHash != h.computeSyncHash()
+	modelRoutes := snap.ModelRoutes
+	if modelRoutes == nil {
+		modelRoutes = map[string][]config.ModelRouteTarget{}
+	}
+	modelAliases := snap.ModelAliases
+	if modelAliases == nil {
+		modelAliases = map[string]string{}
+	}
 	writeJSON(w, http.StatusOK, map[string]any{
 		"success": true,
 		"admin": map[string]any{
@@ -50,7 +58,8 @@ func (h *Handler) getSettings(w http.ResponseWriter, _ *http.Request) {
 			"enabled": h.Store.AutoRouteVisionEnabled(),
 		},
 		"grok":              normalizedGrokSettings(snap.Grok),
-		"model_aliases":     snap.ModelAliases,
+		"model_aliases":     modelAliases,
+		"model_routes":      modelRoutes,
 		"env_backed":        h.Store.IsEnvBacked(),
 		"needs_vercel_sync": needsSync,
 	})

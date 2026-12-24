@@ -21,6 +21,7 @@ import (
 	dsprotocol "ds2api/internal/deepseek/protocol"
 	openaifmt "ds2api/internal/format/openai"
 	"ds2api/internal/grok"
+	"ds2api/internal/modelroute"
 	"ds2api/internal/muse"
 	"ds2api/internal/promptcompat"
 	"ds2api/internal/responsehistory"
@@ -71,21 +72,14 @@ func (h *Handler) Responses(w http.ResponseWriter, r *http.Request) {
 	}
 
 	requestedModel, _ := req["model"].(string)
-	target, targetResolved := config.ResolveModelTarget(h.Store, requestedModel)
-	if targetResolved && target.Provider != "" {
-		r.Header.Set("X-Ds2-Target-Provider", target.Provider)
-		if target.Provider == "grok" {
-			r.Header.Set("X-Ds2-Target-Tier", config.GrokRequiredTier(target.Canonical))
-		}
-	}
-
-	a, err := h.Auth.Determine(r)
+	plan, targetResolved := modelroute.BuildPlan(h.Store, requestedModel)
+	a, chosenTarget, chosenIdx, err := plan.Acquire(h.Auth, r, 0)
 	if err != nil {
 		status, detail := auth.MapAuthStatus(err)
 		writeOpenAIError(w, status, detail)
 		return
 	}
-	defer h.Auth.Release(a)
+	defer func() { h.Auth.Release(a) }()
 	r = r.WithContext(auth.WithAuth(r.Context(), a))
 	owner := responseStoreOwner(a)
 	if owner == "" {
@@ -93,7 +87,24 @@ func (h *Handler) Responses(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	originalModel, rerouted := promptcompat.MaybeAutoRouteVision(req, h.Store)
+	var (
+		originalModel string
+		rerouted      bool
+	)
+	if !targetResolved || chosenTarget.Provider == "" || chosenTarget.Provider == "deepseek" {
+		staticCanon := modelroute.StaticCanonical(h.Store, requestedModel)
+		if targetResolved && chosenTarget.Canonical != "" && !strings.EqualFold(staticCanon, chosenTarget.Canonical) {
+			req["model"] = chosenTarget.Canonical
+			_, rerouted = promptcompat.MaybeAutoRouteVision(req, h.Store)
+			if rerouted {
+				originalModel = strings.TrimSpace(requestedModel)
+			} else if strings.TrimSpace(requestedModel) != "" {
+				req["model"] = requestedModel
+			}
+		} else {
+			originalModel, rerouted = promptcompat.MaybeAutoRouteVision(req, h.Store)
+		}
+	}
 	if err := h.preprocessInlineFileInputs(r.Context(), a, req); err != nil {
 		writeOpenAIInlineFileError(w, err)
 		return
@@ -110,24 +121,49 @@ func (h *Handler) Responses(w http.ResponseWriter, r *http.Request) {
 		delete(req, "tool_choice")
 	}
 	traceID := requestTraceID(r)
-	stdReq, err := promptcompat.NormalizeOpenAIResponsesRequest(h.Store, req, traceID)
+	prepareStdReq := func(curAuth *auth.RequestAuth, target config.ModelTarget, resolved bool) (promptcompat.StandardRequest, int, error) {
+		var (
+			sr   promptcompat.StandardRequest
+			nErr error
+		)
+		if resolved && !rerouted && strings.TrimSpace(target.Canonical) != "" {
+			sr, nErr = promptcompat.NormalizeOpenAIResponsesRequestWithTarget(req, traceID, target, requestedModel)
+		} else {
+			sr, nErr = promptcompat.NormalizeOpenAIResponsesRequest(h.Store, req, traceID)
+		}
+		if nErr != nil {
+			return promptcompat.StandardRequest{}, http.StatusBadRequest, nErr
+		}
+		if rerouted && originalModel != "" {
+			sr.RequestedModel = originalModel
+			sr.ResponseModel = originalModel
+		} else if rerouted && strings.TrimSpace(requestedModel) != "" {
+			sr.RequestedModel = strings.TrimSpace(requestedModel)
+			sr.ResponseModel = strings.TrimSpace(requestedModel)
+		}
+		outReq, fileErr := h.applyCurrentInputFile(r.Context(), curAuth, sr)
+		if fileErr != nil {
+			status, _ := mapCurrentInputFileError(fileErr)
+			return promptcompat.StandardRequest{}, status, fileErr
+		}
+		return outReq, http.StatusOK, nil
+	}
+	stdReq, prepStatus, err := prepareStdReq(a, chosenTarget, targetResolved)
 	if err != nil {
-		writeOpenAIError(w, http.StatusBadRequest, err.Error())
+		msg := err.Error()
+		if prepStatus != http.StatusBadRequest {
+			_, msg = mapCurrentInputFileError(err)
+		}
+		writeOpenAIError(w, prepStatus, msg)
 		return
 	}
-	if err := h.Auth.EnforceKeyModelQuota(r, h.UsageLedger, stdReq.ResolvedModel); err != nil {
+	quotaModel := plan.QuotaModel
+	if quotaModel == "" {
+		quotaModel = stdReq.ResolvedModel
+	}
+	if err := h.Auth.EnforceKeyModelQuota(r, h.UsageLedger, quotaModel); err != nil {
 		status, detail := auth.MapAuthStatus(err)
 		writeOpenAIError(w, status, detail)
-		return
-	}
-	if rerouted && originalModel != "" {
-		stdReq.RequestedModel = originalModel
-		stdReq.ResponseModel = originalModel
-	}
-	stdReq, err = h.applyCurrentInputFile(r.Context(), a, stdReq)
-	if err != nil {
-		status, message := mapCurrentInputFileError(err)
-		writeOpenAIError(w, status, message)
 		return
 	}
 
@@ -141,18 +177,35 @@ func (h *Handler) Responses(w http.ResponseWriter, r *http.Request) {
 		Standard: stdReq,
 	})
 
-	if a.Provider == "codex" {
-		client, err := codex.DefaultRuntime().GetClient(r.Context(), a.Account, h.Store)
-		if err != nil {
-			if historySession != nil {
-				historySession.Error(http.StatusBadGateway, err.Error(), "upstream_error", "", "")
-			}
-			writeOpenAIError(w, http.StatusBadGateway, err.Error())
-			return
+	tryFallback := func() bool {
+		if chosenIdx < 0 || chosenIdx+1 >= len(plan.Candidates) {
+			return false
 		}
+		nextA, nextTarget, nextIdx, nextErr := plan.Acquire(h.Auth, r, chosenIdx+1)
+		if nextErr != nil {
+			return false
+		}
+		nextReq, _, prepErr := prepareStdReq(nextA, nextTarget, true)
+		if prepErr != nil {
+			h.Auth.Release(nextA)
+			return false
+		}
+		h.Auth.Release(a)
+		a = nextA
+		chosenTarget = nextTarget
+		chosenIdx = nextIdx
+		stdReq = nextReq
+		r = r.WithContext(auth.WithAuth(r.Context(), a))
+		if historySession != nil {
+			historySession.SetAccountID(a.AccountID)
+		}
+		return true
+	}
 
-		if !stdReq.Stream {
-			turn, err := codex.ExecuteTurn(r.Context(), client, stdReq)
+	for {
+
+		if a.Provider == "codex" {
+			client, err := codex.DefaultRuntime().GetClient(r.Context(), a.Account, h.Store)
 			if err != nil {
 				if historySession != nil {
 					historySession.Error(http.StatusBadGateway, err.Error(), "upstream_error", "", "")
@@ -160,137 +213,178 @@ func (h *Handler) Responses(w http.ResponseWriter, r *http.Request) {
 				writeOpenAIError(w, http.StatusBadGateway, err.Error())
 				return
 			}
-			if historySession != nil {
-				historySession.SuccessTurn(http.StatusOK, turn, assistantturn.OpenAIResponsesUsage(turn))
+
+			if !stdReq.Stream {
+				turn, err := codex.ExecuteTurn(r.Context(), client, stdReq)
+				if err != nil {
+					if historySession != nil {
+						historySession.Error(http.StatusBadGateway, err.Error(), "upstream_error", "", "")
+					}
+					writeOpenAIError(w, http.StatusBadGateway, err.Error())
+					return
+				}
+				if historySession != nil {
+					historySession.SuccessTurn(http.StatusOK, turn, assistantturn.OpenAIResponsesUsage(turn))
+				}
+				responseObj := openaifmt.BuildResponseObjectWithToolCalls(responseID, stdReq.ResponseModel, turn.Prompt, turn.Thinking, turn.Text, turn.ToolCalls, stdReq.ToolsRaw)
+				responseObj["usage"] = assistantturn.OpenAIResponsesUsage(turn)
+				h.getResponseStore().put(owner, responseID, responseObj)
+				writeJSON(w, http.StatusOK, responseObj)
+				return
 			}
-			responseObj := openaifmt.BuildResponseObjectWithToolCalls(responseID, stdReq.ResponseModel, turn.Prompt, turn.Thinking, turn.Text, turn.ToolCalls, stdReq.ToolsRaw)
-			responseObj["usage"] = assistantturn.OpenAIResponsesUsage(turn)
-			h.getResponseStore().put(owner, responseID, responseObj)
-			writeJSON(w, http.StatusOK, responseObj)
+
+			if err := codex.StreamResponsesAPI(r.Context(), client, stdReq, w); err != nil {
+				config.Logger.Warn("[codex] responses stream error", "error", err)
+				if historySession != nil {
+					historySession.Error(http.StatusBadGateway, err.Error(), "upstream_error", "", "")
+				}
+				return
+			}
+			if historySession != nil {
+				historySession.Success(http.StatusOK, "", "", "stop", nil)
+			}
 			return
 		}
 
-		if err := codex.StreamResponsesAPI(r.Context(), client, stdReq, w); err != nil {
-			config.Logger.Warn("[codex] responses stream error", "error", err)
-			if historySession != nil {
-				historySession.Error(http.StatusBadGateway, err.Error(), "upstream_error", "", "")
+		if a.Provider == "muse" {
+			onSwitched := func(id string) {
+				if historySession != nil {
+					historySession.SetAccountID(id)
+				}
 			}
-			return
-		}
-		if historySession != nil {
-			historySession.Success(http.StatusOK, "", "", "stop", nil)
-		}
-		return
-	}
 
-	if a.Provider == "muse" {
-		onSwitched := func(id string) {
-			if historySession != nil {
-				historySession.SetAccountID(id)
+			if !stdReq.Stream {
+				turn, err := muse.ExecuteTurnWithRetry(r.Context(), a, h.Store, stdReq, onSwitched)
+				if err != nil {
+					if (errors.Is(err, muse.ErrAllMuseAccountsCoolingDown) || errors.Is(err, muse.ErrMuseWorkerUnavailable)) && tryFallback() {
+						continue
+					}
+					status, code := muse.ErrorDetail(turn, err)
+					if historySession != nil {
+						historySession.ErrorTurn(status, err.Error(), code, turn)
+					}
+					writeOpenAIErrorWithCode(w, status, err.Error(), code)
+					return
+				}
+				if historySession != nil {
+					historySession.SuccessTurn(http.StatusOK, turn, assistantturn.OpenAIResponsesUsage(turn))
+				}
+				responseObj := openaifmt.BuildResponseObjectWithToolCalls(responseID, stdReq.ResponseModel, turn.Prompt, turn.Thinking, turn.Text, turn.ToolCalls, stdReq.ToolsRaw)
+				responseObj["usage"] = assistantturn.OpenAIResponsesUsage(turn)
+				h.getResponseStore().put(owner, responseID, responseObj)
+				writeJSON(w, http.StatusOK, responseObj)
+				return
 			}
-		}
 
-		if !stdReq.Stream {
-			turn, err := muse.ExecuteTurnWithRetry(r.Context(), a, h.Store, stdReq, onSwitched)
+			var responseObj map[string]any
+			turn, err := muse.ExecuteStreamTurnWithRetry(r.Context(), a, h.Store, stdReq, w,
+				func(ctx context.Context, client *muse.Client, req promptcompat.StandardRequest, writer http.ResponseWriter) (assistantturn.Turn, error) {
+					var turn assistantturn.Turn
+					var err error
+					turn, responseObj, err = muse.StreamResponsesWithID(ctx, client, req, writer, responseID)
+					return turn, err
+				}, onSwitched)
 			if err != nil {
+				if !muse.StreamCommitted(err) && (errors.Is(err, muse.ErrAllMuseAccountsCoolingDown) || errors.Is(err, muse.ErrMuseWorkerUnavailable)) && tryFallback() {
+					continue
+				}
+				config.Logger.Warn("[muse] responses stream error", "error", err)
 				status, code := muse.ErrorDetail(turn, err)
 				if historySession != nil {
 					historySession.ErrorTurn(status, err.Error(), code, turn)
 				}
-				writeOpenAIErrorWithCode(w, status, err.Error(), code)
+				if !muse.StreamCommitted(err) {
+					writeOpenAIErrorWithCode(w, status, err.Error(), code)
+				}
 				return
 			}
 			if historySession != nil {
 				historySession.SuccessTurn(http.StatusOK, turn, assistantturn.OpenAIResponsesUsage(turn))
 			}
-			responseObj := openaifmt.BuildResponseObjectWithToolCalls(responseID, stdReq.ResponseModel, turn.Prompt, turn.Thinking, turn.Text, turn.ToolCalls, stdReq.ToolsRaw)
-			responseObj["usage"] = assistantturn.OpenAIResponsesUsage(turn)
 			h.getResponseStore().put(owner, responseID, responseObj)
-			writeJSON(w, http.StatusOK, responseObj)
 			return
 		}
 
-		var responseObj map[string]any
-		turn, err := muse.ExecuteStreamTurnWithRetry(r.Context(), a, h.Store, stdReq, w,
-			func(ctx context.Context, client *muse.Client, req promptcompat.StandardRequest, writer http.ResponseWriter) (assistantturn.Turn, error) {
-				var turn assistantturn.Turn
-				var err error
-				turn, responseObj, err = muse.StreamResponsesWithID(ctx, client, req, writer, responseID)
-				return turn, err
-			}, onSwitched)
-		if err != nil {
-			config.Logger.Warn("[muse] responses stream error", "error", err)
-			status, code := muse.ErrorDetail(turn, err)
-			if historySession != nil {
-				historySession.ErrorTurn(status, err.Error(), code, turn)
+		if a.Provider == "grok" {
+			onSwitched := func(id string) {
+				if historySession != nil {
+					historySession.SetAccountID(id)
+				}
 			}
-			if !muse.StreamCommitted(err) {
-				writeOpenAIErrorWithCode(w, status, err.Error(), code)
+			if !stdReq.Stream {
+				turn, err := grok.ExecuteTurnWithRetry(r.Context(), a, h.Store, stdReq, onSwitched)
+				if err != nil {
+					status, code := grok.ErrorDetail(turn, err)
+					if historySession != nil {
+						historySession.ErrorTurn(status, err.Error(), code, turn)
+					}
+					writeOpenAIErrorWithCode(w, status, err.Error(), code)
+					return
+				}
+				if historySession != nil {
+					historySession.SuccessTurn(http.StatusOK, turn, assistantturn.OpenAIResponsesUsage(turn))
+				}
+				responseObj := openaifmt.BuildResponseObjectWithToolCalls(responseID, stdReq.ResponseModel, turn.Prompt, turn.Thinking, turn.Text, turn.ToolCalls, stdReq.ToolsRaw)
+				responseObj["usage"] = assistantturn.OpenAIResponsesUsage(turn)
+				h.getResponseStore().put(owner, responseID, responseObj)
+				writeJSON(w, http.StatusOK, responseObj)
+				return
 			}
-			return
-		}
-		if historySession != nil {
-			historySession.SuccessTurn(http.StatusOK, turn, assistantturn.OpenAIResponsesUsage(turn))
-		}
-		h.getResponseStore().put(owner, responseID, responseObj)
-		return
-	}
 
-	if a.Provider == "grok" {
-		onSwitched := func(id string) {
-			if historySession != nil {
-				historySession.SetAccountID(id)
-			}
-		}
-		if !stdReq.Stream {
-			turn, err := grok.ExecuteTurnWithRetry(r.Context(), a, h.Store, stdReq, onSwitched)
+			var responseObj map[string]any
+			turn, err := grok.ExecuteStreamTurnWithRetry(r.Context(), a, h.Store, stdReq, w,
+				func(ctx context.Context, client *grok.Client, req promptcompat.StandardRequest, writer http.ResponseWriter) (assistantturn.Turn, error) {
+					var turn assistantturn.Turn
+					var err error
+					turn, responseObj, err = grok.StreamResponsesWithID(ctx, client, req, writer, responseID)
+					return turn, err
+				}, onSwitched)
 			if err != nil {
+				config.Logger.Warn("[grok] responses stream error", "error", err)
 				status, code := grok.ErrorDetail(turn, err)
 				if historySession != nil {
 					historySession.ErrorTurn(status, err.Error(), code, turn)
 				}
-				writeOpenAIErrorWithCode(w, status, err.Error(), code)
+				if !grok.StreamCommitted(err) {
+					writeOpenAIErrorWithCode(w, status, err.Error(), code)
+				}
 				return
 			}
 			if historySession != nil {
 				historySession.SuccessTurn(http.StatusOK, turn, assistantturn.OpenAIResponsesUsage(turn))
 			}
-			responseObj := openaifmt.BuildResponseObjectWithToolCalls(responseID, stdReq.ResponseModel, turn.Prompt, turn.Thinking, turn.Text, turn.ToolCalls, stdReq.ToolsRaw)
-			responseObj["usage"] = assistantturn.OpenAIResponsesUsage(turn)
+			h.getResponseStore().put(owner, responseID, responseObj)
+			return
+		}
+
+		if !stdReq.Stream {
+			result, outErr := completionruntime.ExecuteNonStreamWithRetry(r.Context(), h.DS, a, stdReq, completionruntime.Options{
+				RetryEnabled:        true,
+				CurrentInputFile:    h.Store,
+				ExpertPromptSegment: h.Store,
+			})
+			if outErr != nil {
+				if historySession != nil {
+					if completionruntime.IsDirectTokenAuthError(outErr) {
+						historySession.Discard()
+					} else {
+						historySession.ErrorTurn(outErr.Status, outErr.Message, outErr.Code, result.Turn)
+					}
+				}
+				writeOpenAIErrorWithCode(w, outErr.Status, outErr.Message, outErr.Code)
+				return
+			}
+			if historySession != nil {
+				historySession.SuccessTurn(http.StatusOK, result.Turn, assistantturn.OpenAIResponsesUsage(result.Turn))
+			}
+			responseObj := openaifmt.BuildResponseObjectWithToolCalls(responseID, stdReq.ResponseModel, result.Turn.Prompt, result.Turn.Thinking, result.Turn.Text, result.Turn.ToolCalls, stdReq.ToolsRaw)
+			responseObj["usage"] = assistantturn.OpenAIResponsesUsage(result.Turn)
 			h.getResponseStore().put(owner, responseID, responseObj)
 			writeJSON(w, http.StatusOK, responseObj)
 			return
 		}
 
-		var responseObj map[string]any
-		turn, err := grok.ExecuteStreamTurnWithRetry(r.Context(), a, h.Store, stdReq, w,
-			func(ctx context.Context, client *grok.Client, req promptcompat.StandardRequest, writer http.ResponseWriter) (assistantturn.Turn, error) {
-				var turn assistantturn.Turn
-				var err error
-				turn, responseObj, err = grok.StreamResponsesWithID(ctx, client, req, writer, responseID)
-				return turn, err
-			}, onSwitched)
-		if err != nil {
-			config.Logger.Warn("[grok] responses stream error", "error", err)
-			status, code := grok.ErrorDetail(turn, err)
-			if historySession != nil {
-				historySession.ErrorTurn(status, err.Error(), code, turn)
-			}
-			if !grok.StreamCommitted(err) {
-				writeOpenAIErrorWithCode(w, status, err.Error(), code)
-			}
-			return
-		}
-		if historySession != nil {
-			historySession.SuccessTurn(http.StatusOK, turn, assistantturn.OpenAIResponsesUsage(turn))
-		}
-		h.getResponseStore().put(owner, responseID, responseObj)
-		return
-	}
-
-	if !stdReq.Stream {
-		result, outErr := completionruntime.ExecuteNonStreamWithRetry(r.Context(), h.DS, a, stdReq, completionruntime.Options{
-			RetryEnabled:        true,
+		start, outErr := completionruntime.StartCompletion(r.Context(), h.DS, a, stdReq, completionruntime.Options{
 			CurrentInputFile:    h.Store,
 			ExpertPromptSegment: h.Store,
 		})
@@ -299,41 +393,18 @@ func (h *Handler) Responses(w http.ResponseWriter, r *http.Request) {
 				if completionruntime.IsDirectTokenAuthError(outErr) {
 					historySession.Discard()
 				} else {
-					historySession.ErrorTurn(outErr.Status, outErr.Message, outErr.Code, result.Turn)
+					historySession.Error(outErr.Status, outErr.Message, outErr.Code, "", "")
 				}
 			}
 			writeOpenAIErrorWithCode(w, outErr.Status, outErr.Message, outErr.Code)
 			return
 		}
-		if historySession != nil {
-			historySession.SuccessTurn(http.StatusOK, result.Turn, assistantturn.OpenAIResponsesUsage(result.Turn))
-		}
-		responseObj := openaifmt.BuildResponseObjectWithToolCalls(responseID, stdReq.ResponseModel, result.Turn.Prompt, result.Turn.Thinking, result.Turn.Text, result.Turn.ToolCalls, stdReq.ToolsRaw)
-		responseObj["usage"] = assistantturn.OpenAIResponsesUsage(result.Turn)
-		h.getResponseStore().put(owner, responseID, responseObj)
-		writeJSON(w, http.StatusOK, responseObj)
+
+		streamReq := start.Request
+		refFileTokens := streamReq.RefFileTokens
+		h.handleResponsesStreamWithRetry(w, r, a, start.Response, start.Payload, start.Pow, owner, responseID, streamReq, streamReq.ResponseModel, streamReq.PromptTokenText, refFileTokens, streamReq.Thinking, streamReq.Search, streamReq.ToolNames, streamReq.ToolsRaw, streamReq.ToolChoice, traceID, historySession)
 		return
 	}
-
-	start, outErr := completionruntime.StartCompletion(r.Context(), h.DS, a, stdReq, completionruntime.Options{
-		CurrentInputFile:    h.Store,
-		ExpertPromptSegment: h.Store,
-	})
-	if outErr != nil {
-		if historySession != nil {
-			if completionruntime.IsDirectTokenAuthError(outErr) {
-				historySession.Discard()
-			} else {
-				historySession.Error(outErr.Status, outErr.Message, outErr.Code, "", "")
-			}
-		}
-		writeOpenAIErrorWithCode(w, outErr.Status, outErr.Message, outErr.Code)
-		return
-	}
-
-	streamReq := start.Request
-	refFileTokens := streamReq.RefFileTokens
-	h.handleResponsesStreamWithRetry(w, r, a, start.Response, start.Payload, start.Pow, owner, responseID, streamReq, streamReq.ResponseModel, streamReq.PromptTokenText, refFileTokens, streamReq.Thinking, streamReq.Search, streamReq.ToolNames, streamReq.ToolsRaw, streamReq.ToolChoice, traceID, historySession)
 }
 
 func (h *Handler) handleResponsesNonStream(w http.ResponseWriter, resp *http.Response, owner, responseID, model, finalPrompt string, refFileTokens int, thinkingEnabled, searchEnabled bool, toolNames []string, toolsRaw any, toolChoice promptcompat.ToolChoicePolicy, traceID string) {

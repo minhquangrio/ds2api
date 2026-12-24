@@ -14,6 +14,7 @@ import (
 	"ds2api/internal/config"
 	dsprotocol "ds2api/internal/deepseek/protocol"
 	"ds2api/internal/httpapi/openai/history"
+	"ds2api/internal/modelroute"
 	"ds2api/internal/promptcompat"
 	"ds2api/internal/util"
 
@@ -38,22 +39,26 @@ func (h *Handler) handleVercelStreamPrepare(w http.ResponseWriter, r *http.Reque
 		return
 	}
 	requestedModel, _ := req["model"].(string)
-	target, resolved := config.ResolveModelTarget(h.Store, requestedModel)
-	if resolved && target.Provider != "" {
-		r.Header.Set("X-Ds2-Target-Provider", target.Provider)
-	}
-	provider := strings.ToLower(strings.TrimSpace(r.Header.Get("X-Ds2-Target-Provider")))
-	if provider == "muse" || provider == "codex" || provider == "gemini" || provider == "grok" {
-		// The actual Go request performs auth/quota checks. Do not acquire a
-		// DeepSeek account, upload files, or create a lease just to route it.
-		writeJSON(w, http.StatusOK, map[string]any{"route": "proxy_to_go", "provider": provider})
-		return
+	plan, targetResolved := modelroute.BuildPlan(h.Store, requestedModel)
+	if targetResolved && len(plan.Candidates) > 0 {
+		firstProvider := strings.ToLower(strings.TrimSpace(plan.Candidates[0].Provider))
+		if firstProvider == "muse" || firstProvider == "codex" || firstProvider == "gemini" || firstProvider == "grok" {
+			// The actual Go request performs auth/quota checks. Do not acquire a
+			// DeepSeek account, upload files, or create a lease just to route it.
+			writeJSON(w, http.StatusOK, map[string]any{"route": "proxy_to_go", "provider": firstProvider})
+			return
+		}
 	}
 
-	a, err := h.Auth.Determine(r)
+	a, chosenTarget, _, err := plan.Acquire(h.Auth, r, 0)
 	if err != nil {
 		status, detail := auth.MapAuthStatus(err)
 		writeOpenAIError(w, status, detail)
+		return
+	}
+	if a.Provider == "muse" || a.Provider == "codex" || a.Provider == "gemini" || a.Provider == "grok" {
+		h.Auth.Release(a)
+		writeJSON(w, http.StatusOK, map[string]any{"route": "proxy_to_go", "provider": a.Provider})
 		return
 	}
 	leased := false
@@ -64,7 +69,24 @@ func (h *Handler) handleVercelStreamPrepare(w http.ResponseWriter, r *http.Reque
 	}()
 	r = r.WithContext(auth.WithAuth(r.Context(), a))
 
-	originalModel, rerouted := promptcompat.MaybeAutoRouteVision(req, h.Store)
+	var (
+		originalModel string
+		rerouted      bool
+	)
+	if !targetResolved || chosenTarget.Provider == "" || chosenTarget.Provider == "deepseek" {
+		staticCanon := modelroute.StaticCanonical(h.Store, requestedModel)
+		if targetResolved && chosenTarget.Canonical != "" && !strings.EqualFold(staticCanon, chosenTarget.Canonical) {
+			req["model"] = chosenTarget.Canonical
+			_, rerouted = promptcompat.MaybeAutoRouteVision(req, h.Store)
+			if rerouted {
+				originalModel = strings.TrimSpace(requestedModel)
+			} else if strings.TrimSpace(requestedModel) != "" {
+				req["model"] = requestedModel
+			}
+		} else {
+			originalModel, rerouted = promptcompat.MaybeAutoRouteVision(req, h.Store)
+		}
+	}
 	if err := h.preprocessInlineFileInputs(r.Context(), a, req); err != nil {
 		writeOpenAIInlineFileError(w, err)
 		return
@@ -83,12 +105,21 @@ func (h *Handler) handleVercelStreamPrepare(w http.ResponseWriter, r *http.Reque
 	if !h.Auth.ToolsEnabledForRequest(r) {
 		delete(req, "tools")
 	}
-	stdReq, err := promptcompat.NormalizeOpenAIChatRequest(h.Store, req, requestTraceID(r))
+	var stdReq promptcompat.StandardRequest
+	if targetResolved && !rerouted && strings.TrimSpace(chosenTarget.Canonical) != "" {
+		stdReq, err = promptcompat.NormalizeOpenAIChatRequestWithTarget(req, requestTraceID(r), chosenTarget, requestedModel)
+	} else {
+		stdReq, err = promptcompat.NormalizeOpenAIChatRequest(h.Store, req, requestTraceID(r))
+	}
 	if err != nil {
 		writeOpenAIError(w, http.StatusBadRequest, err.Error())
 		return
 	}
-	if err := h.Auth.EnforceKeyModelQuota(r, h.UsageLedger, stdReq.ResolvedModel); err != nil {
+	quotaModel := plan.QuotaModel
+	if quotaModel == "" {
+		quotaModel = stdReq.ResolvedModel
+	}
+	if err := h.Auth.EnforceKeyModelQuota(r, h.UsageLedger, quotaModel); err != nil {
 		status, detail := auth.MapAuthStatus(err)
 		writeOpenAIError(w, status, detail)
 		return

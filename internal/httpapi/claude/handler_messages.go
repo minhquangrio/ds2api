@@ -23,6 +23,7 @@ import (
 	"ds2api/internal/httpapi/openai/history"
 	"ds2api/internal/httpapi/openai/shared"
 	"ds2api/internal/httpapi/requestbody"
+	"ds2api/internal/modelroute"
 	"ds2api/internal/muse"
 	"ds2api/internal/promptcompat"
 	"ds2api/internal/responsehistory"
@@ -82,36 +83,52 @@ func (h *Handler) handleClaudeDirect(w http.ResponseWriter, r *http.Request) boo
 	if !h.Auth.ToolsEnabledForRequest(r) {
 		delete(req, "tools")
 	}
-	norm, err := normalizeClaudeRequest(h.Store, req)
-	if err != nil {
-		writeClaudeError(w, http.StatusBadRequest, err.Error())
-		return true
-	}
-	exposeThinking := norm.Standard.Thinking
 	requestedModel, _ := req["model"].(string)
-	target, _ := config.ResolveModelTarget(h.Store, requestedModel)
-	if target.Provider != "" {
-		r.Header.Set("X-Ds2-Target-Provider", target.Provider)
-		if target.Provider == "grok" {
-			r.Header.Set("X-Ds2-Target-Tier", config.GrokRequiredTier(target.Canonical))
+	plan, targetResolved := modelroute.BuildPlan(h.Store, requestedModel)
+	a, chosenTarget, chosenIdx, err := plan.Acquire(h.Auth, r, 0)
+	if err != nil {
+		status, msg := auth.MapAuthStatus(err)
+		writeClaudeError(w, status, msg)
+		return true
+	}
+	defer func() { h.Auth.Release(a) }()
+
+	prepareStdReq := func(curAuth *auth.RequestAuth, target config.ModelTarget, resolved bool) (promptcompat.StandardRequest, bool, int, error) {
+		var (
+			norm claudeNormalizedRequest
+			nErr error
+		)
+		if resolved && strings.TrimSpace(target.Canonical) != "" {
+			norm, nErr = normalizeClaudeRequestWithTarget(h.Store, req, target, true)
+		} else {
+			norm, nErr = normalizeClaudeRequest(h.Store, req)
 		}
+		if nErr != nil {
+			return promptcompat.StandardRequest{}, false, http.StatusBadRequest, nErr
+		}
+		outReq, fileErr := h.applyCurrentInputFile(r.Context(), curAuth, norm.Standard)
+		if fileErr != nil {
+			status, _ := mapCurrentInputFileError(fileErr)
+			return promptcompat.StandardRequest{}, false, status, fileErr
+		}
+		return outReq, norm.Standard.Thinking, http.StatusOK, nil
 	}
-	a, err := h.Auth.Determine(r)
+	stdReq, exposeThinking, prepStatus, err := prepareStdReq(a, chosenTarget, targetResolved)
 	if err != nil {
-		status, msg := auth.MapAuthStatus(err)
-		writeClaudeError(w, status, msg)
+		msg := err.Error()
+		if prepStatus != http.StatusBadRequest {
+			_, msg = mapCurrentInputFileError(err)
+		}
+		writeClaudeError(w, prepStatus, msg)
 		return true
 	}
-	defer h.Auth.Release(a)
-	if err := h.Auth.EnforceKeyModelQuota(r, h.UsageLedger, norm.Standard.ResolvedModel); err != nil {
+	quotaModel := plan.QuotaModel
+	if quotaModel == "" {
+		quotaModel = stdReq.ResolvedModel
+	}
+	if err := h.Auth.EnforceKeyModelQuota(r, h.UsageLedger, quotaModel); err != nil {
 		status, msg := auth.MapAuthStatus(err)
 		writeClaudeError(w, status, msg)
-		return true
-	}
-	stdReq, err := h.applyCurrentInputFile(r.Context(), a, norm.Standard)
-	if err != nil {
-		status, message := mapCurrentInputFileError(err)
-		writeClaudeError(w, status, message)
 		return true
 	}
 	historySession := responsehistory.Start(responsehistory.StartParams{
@@ -122,307 +139,347 @@ func (h *Handler) handleClaudeDirect(w http.ResponseWriter, r *http.Request) boo
 		Surface:  "claude.messages",
 		Standard: stdReq,
 	})
-	if a.Provider == "gemini" {
-		onSwitched := func(newAccountID string) {
-			if historySession != nil {
-				historySession.SetAccountID(newAccountID)
-			}
+
+	tryFallback := func() bool {
+		if chosenIdx < 0 || chosenIdx+1 >= len(plan.Candidates) {
+			return false
 		}
-		if stdReq.Stream {
-			thinking, text, streamErr := geminiweb.ExecuteStreamWithRetry(
-				r.Context(), a, h.Store, stdReq, w, geminiweb.StreamClaudeMessagesBuffered, onSwitched,
-			)
-			if streamErr != nil {
-				config.Logger.Warn("[gemini] stream error", "error", streamErr)
+		nextA, nextTarget, nextIdx, nextErr := plan.Acquire(h.Auth, r, chosenIdx+1)
+		if nextErr != nil {
+			return false
+		}
+		nextReq, nextExposeThinking, _, prepErr := prepareStdReq(nextA, nextTarget, true)
+		if prepErr != nil {
+			h.Auth.Release(nextA)
+			return false
+		}
+		h.Auth.Release(a)
+		a = nextA
+		chosenTarget = nextTarget
+		chosenIdx = nextIdx
+		stdReq = nextReq
+		exposeThinking = nextExposeThinking
+		if historySession != nil {
+			historySession.SetAccountID(a.AccountID)
+		}
+		return true
+	}
+
+	for {
+		if a.Provider == "gemini" {
+			onSwitched := func(newAccountID string) {
+				if historySession != nil {
+					historySession.SetAccountID(newAccountID)
+				}
+			}
+			if stdReq.Stream {
+				thinking, text, streamErr := geminiweb.ExecuteStreamWithRetry(
+					r.Context(), a, h.Store, stdReq, w, geminiweb.StreamClaudeMessagesBuffered, onSwitched,
+				)
+				if streamErr != nil {
+					if thinking == "" && text == "" && errors.Is(streamErr, geminiweb.ErrAllGeminiAccountsCoolingDown) && tryFallback() {
+						continue
+					}
+					config.Logger.Warn("[gemini] stream error", "error", streamErr)
+					statusCode := http.StatusBadGateway
+					errCode := "upstream_error"
+					if errors.Is(streamErr, geminiweb.ErrAllGeminiAccountsCoolingDown) {
+						statusCode = http.StatusTooManyRequests
+						errCode = "all_gemini_accounts_cooling_down"
+					}
+					if historySession != nil {
+						historySession.Error(statusCode, streamErr.Error(), errCode, thinking, text)
+					}
+					if thinking == "" && text == "" {
+						writeClaudeError(w, statusCode, streamErr.Error())
+					}
+					return true
+				}
+				if historySession != nil {
+					historySession.Success(http.StatusOK, thinking, text, "end_turn", nil)
+				}
+				return true
+			}
+			turn, err := geminiweb.ExecuteTurnWithRetry(r.Context(), a, h.Store, stdReq, onSwitched)
+			if err != nil {
+				if errors.Is(err, geminiweb.ErrAllGeminiAccountsCoolingDown) && tryFallback() {
+					continue
+				}
 				statusCode := http.StatusBadGateway
 				errCode := "upstream_error"
-				if errors.Is(streamErr, geminiweb.ErrAllGeminiAccountsCoolingDown) {
+				if errors.Is(err, geminiweb.ErrAllGeminiAccountsCoolingDown) {
 					statusCode = http.StatusTooManyRequests
 					errCode = "all_gemini_accounts_cooling_down"
 				}
 				if historySession != nil {
-					historySession.Error(statusCode, streamErr.Error(), errCode, thinking, text)
+					historySession.Error(statusCode, err.Error(), errCode, "", "")
 				}
-				if thinking == "" && text == "" {
-					writeClaudeError(w, statusCode, streamErr.Error())
-				}
-				return true
-			}
-			if historySession != nil {
-				historySession.Success(http.StatusOK, thinking, text, "end_turn", nil)
-			}
-			return true
-		}
-		turn, err := geminiweb.ExecuteTurnWithRetry(r.Context(), a, h.Store, stdReq, onSwitched)
-		if err != nil {
-			statusCode := http.StatusBadGateway
-			errCode := "upstream_error"
-			if errors.Is(err, geminiweb.ErrAllGeminiAccountsCoolingDown) {
-				statusCode = http.StatusTooManyRequests
-				errCode = "all_gemini_accounts_cooling_down"
-			}
-			if historySession != nil {
-				historySession.Error(statusCode, err.Error(), errCode, "", "")
-			}
-			writeClaudeError(w, statusCode, err.Error())
-			return true
-		}
-		if historySession != nil {
-			historySession.SuccessTurn(http.StatusOK, turn, responsehistory.GenericUsage(turn))
-		}
-		writeJSON(w, http.StatusOK, claudefmt.BuildMessageResponseFromTurn(
-			fmt.Sprintf("msg_%d", time.Now().UnixNano()),
-			stdReq.ResponseModel,
-			turn,
-			exposeThinking,
-		))
-		return true
-	}
-	if a.Provider == "grok" {
-		onSwitched := func(id string) {
-			if historySession != nil {
-				historySession.SetAccountID(id)
-			}
-		}
-		if stdReq.Stream {
-			turn, streamErr := grok.ExecuteStreamTurnWithRetry(r.Context(), a, h.Store, stdReq, w, grok.StreamClaudeMessagesWithTurn, onSwitched)
-			if streamErr != nil {
-				config.Logger.Warn("[grok] stream error", "error", streamErr)
-				status, code := grok.ErrorDetail(turn, streamErr)
-				if historySession != nil {
-					historySession.ErrorTurn(status, streamErr.Error(), code, turn)
-				}
-				if !grok.StreamCommitted(streamErr) {
-					writeClaudeError(w, status, streamErr.Error())
-				}
+				writeClaudeError(w, statusCode, err.Error())
 				return true
 			}
 			if historySession != nil {
 				historySession.SuccessTurn(http.StatusOK, turn, responsehistory.GenericUsage(turn))
 			}
+			writeJSON(w, http.StatusOK, claudefmt.BuildMessageResponseFromTurn(
+				fmt.Sprintf("msg_%d", time.Now().UnixNano()),
+				stdReq.ResponseModel,
+				turn,
+				exposeThinking,
+			))
 			return true
 		}
-		turn, err := grok.ExecuteTurnWithRetry(r.Context(), a, h.Store, stdReq, onSwitched)
-		if err != nil {
-			status, code := grok.ErrorDetail(turn, err)
-			if historySession != nil {
-				historySession.ErrorTurn(status, err.Error(), code, turn)
-			}
-			writeClaudeError(w, status, err.Error())
-			return true
-		}
-		if historySession != nil {
-			historySession.SuccessTurn(http.StatusOK, turn, responsehistory.GenericUsage(turn))
-		}
-		writeJSON(w, http.StatusOK, claudefmt.BuildMessageResponseFromTurn(
-			fmt.Sprintf("msg_%d", time.Now().UnixNano()),
-			stdReq.ResponseModel,
-			turn,
-			exposeThinking,
-		))
-		return true
-	}
-	if a.Provider == "codex" {
-		client, err := codex.DefaultRuntime().GetClient(r.Context(), a.Account, h.Store)
-		if err != nil {
-			writeClaudeError(w, http.StatusBadGateway, err.Error())
-			return true
-		}
-		if stdReq.Stream {
-			thinking, text, streamErr := codex.StreamClaudeMessages(r.Context(), client, stdReq, w)
-			if streamErr != nil {
-				config.Logger.Warn("[codex] stream error", "error", streamErr)
+		if a.Provider == "grok" {
+			onSwitched := func(id string) {
 				if historySession != nil {
-					historySession.Error(http.StatusBadGateway, streamErr.Error(), "upstream_error", thinking, text)
+					historySession.SetAccountID(id)
+				}
+			}
+			if stdReq.Stream {
+				turn, streamErr := grok.ExecuteStreamTurnWithRetry(r.Context(), a, h.Store, stdReq, w, grok.StreamClaudeMessagesWithTurn, onSwitched)
+				if streamErr != nil {
+					config.Logger.Warn("[grok] stream error", "error", streamErr)
+					status, code := grok.ErrorDetail(turn, streamErr)
+					if historySession != nil {
+						historySession.ErrorTurn(status, streamErr.Error(), code, turn)
+					}
+					if !grok.StreamCommitted(streamErr) {
+						writeClaudeError(w, status, streamErr.Error())
+					}
+					return true
+				}
+				if historySession != nil {
+					historySession.SuccessTurn(http.StatusOK, turn, responsehistory.GenericUsage(turn))
 				}
 				return true
 			}
-			if historySession != nil {
-				historySession.Success(http.StatusOK, thinking, text, "end_turn", nil)
-			}
-			return true
-		}
-		turn, err := codex.ExecuteTurn(r.Context(), client, stdReq)
-		if err != nil {
-			if historySession != nil {
-				historySession.Error(http.StatusBadGateway, err.Error(), "upstream_error", "", "")
-			}
-			writeClaudeError(w, http.StatusBadGateway, err.Error())
-			return true
-		}
-		if historySession != nil {
-			historySession.SuccessTurn(http.StatusOK, turn, responsehistory.GenericUsage(turn))
-		}
-		writeJSON(w, http.StatusOK, claudefmt.BuildMessageResponseFromTurn(
-			fmt.Sprintf("msg_%d", time.Now().UnixNano()),
-			stdReq.ResponseModel,
-			turn,
-			exposeThinking,
-		))
-		return true
-	}
-	if a.Provider == "grok" {
-		onSwitched := func(id string) {
-			if historySession != nil {
-				historySession.SetAccountID(id)
-			}
-		}
-		if stdReq.Stream {
-			turn, streamErr := grok.ExecuteStreamTurnWithRetry(r.Context(), a, h.Store, stdReq, w, grok.StreamClaudeMessagesWithTurn, onSwitched)
-			if streamErr != nil {
-				config.Logger.Warn("[grok] stream error", "error", streamErr)
-				status, code := grok.ErrorDetail(turn, streamErr)
+			turn, err := grok.ExecuteTurnWithRetry(r.Context(), a, h.Store, stdReq, onSwitched)
+			if err != nil {
+				status, code := grok.ErrorDetail(turn, err)
 				if historySession != nil {
-					historySession.ErrorTurn(status, streamErr.Error(), code, turn)
+					historySession.ErrorTurn(status, err.Error(), code, turn)
 				}
-				if !grok.StreamCommitted(streamErr) {
-					writeClaudeError(w, status, streamErr.Error())
-				}
+				writeClaudeError(w, status, err.Error())
 				return true
 			}
 			if historySession != nil {
 				historySession.SuccessTurn(http.StatusOK, turn, responsehistory.GenericUsage(turn))
 			}
+			writeJSON(w, http.StatusOK, claudefmt.BuildMessageResponseFromTurn(
+				fmt.Sprintf("msg_%d", time.Now().UnixNano()),
+				stdReq.ResponseModel,
+				turn,
+				exposeThinking,
+			))
 			return true
 		}
-		turn, err := grok.ExecuteTurnWithRetry(r.Context(), a, h.Store, stdReq, onSwitched)
-		if err != nil {
-			status, code := grok.ErrorDetail(turn, err)
-			if historySession != nil {
-				historySession.ErrorTurn(status, err.Error(), code, turn)
+		if a.Provider == "codex" {
+			client, err := codex.DefaultRuntime().GetClient(r.Context(), a.Account, h.Store)
+			if err != nil {
+				writeClaudeError(w, http.StatusBadGateway, err.Error())
+				return true
 			}
-			writeClaudeError(w, status, err.Error())
-			return true
-		}
-		if historySession != nil {
-			historySession.SuccessTurn(http.StatusOK, turn, responsehistory.GenericUsage(turn))
-		}
-		writeJSON(w, http.StatusOK, claudefmt.BuildMessageResponseFromTurn(
-			fmt.Sprintf("msg_%d", time.Now().UnixNano()),
-			stdReq.ResponseModel,
-			turn,
-			exposeThinking,
-		))
-		return true
-	}
-	if a.Provider == "muse" {
-		onSwitched := func(id string) {
-			if historySession != nil {
-				historySession.SetAccountID(id)
-			}
-		}
-		if stdReq.Stream {
-			turn, streamErr := muse.ExecuteStreamTurnWithRetry(r.Context(), a, h.Store, stdReq, w, muse.StreamClaudeMessagesWithTurn, onSwitched)
-			if streamErr != nil {
-				config.Logger.Warn("[muse] stream error", "error", streamErr)
-				status, code := muse.ErrorDetail(turn, streamErr)
+			if stdReq.Stream {
+				thinking, text, streamErr := codex.StreamClaudeMessages(r.Context(), client, stdReq, w)
+				if streamErr != nil {
+					config.Logger.Warn("[codex] stream error", "error", streamErr)
+					if historySession != nil {
+						historySession.Error(http.StatusBadGateway, streamErr.Error(), "upstream_error", thinking, text)
+					}
+					return true
+				}
 				if historySession != nil {
-					historySession.ErrorTurn(status, streamErr.Error(), code, turn)
+					historySession.Success(http.StatusOK, thinking, text, "end_turn", nil)
 				}
-				if !muse.StreamCommitted(streamErr) {
-					writeClaudeError(w, status, streamErr.Error())
+				return true
+			}
+			turn, err := codex.ExecuteTurn(r.Context(), client, stdReq)
+			if err != nil {
+				if historySession != nil {
+					historySession.Error(http.StatusBadGateway, err.Error(), "upstream_error", "", "")
 				}
+				writeClaudeError(w, http.StatusBadGateway, err.Error())
 				return true
 			}
 			if historySession != nil {
 				historySession.SuccessTurn(http.StatusOK, turn, responsehistory.GenericUsage(turn))
 			}
+			writeJSON(w, http.StatusOK, claudefmt.BuildMessageResponseFromTurn(
+				fmt.Sprintf("msg_%d", time.Now().UnixNano()),
+				stdReq.ResponseModel,
+				turn,
+				exposeThinking,
+			))
 			return true
 		}
-		turn, err := muse.ExecuteTurnWithRetry(r.Context(), a, h.Store, stdReq, onSwitched)
-		if err != nil {
-			status, code := muse.ErrorDetail(turn, err)
-			if historySession != nil {
-				historySession.ErrorTurn(status, err.Error(), code, turn)
-			}
-			writeClaudeError(w, status, err.Error())
-			return true
-		}
-		if historySession != nil {
-			historySession.SuccessTurn(http.StatusOK, turn, responsehistory.GenericUsage(turn))
-		}
-		writeJSON(w, http.StatusOK, claudefmt.BuildMessageResponseFromTurn(
-			fmt.Sprintf("msg_%d", time.Now().UnixNano()),
-			stdReq.ResponseModel,
-			turn,
-			exposeThinking,
-		))
-		return true
-	}
-	if a.Provider == "grok" {
-		onSwitched := func(id string) {
-			if historySession != nil {
-				historySession.SetAccountID(id)
-			}
-		}
-		if stdReq.Stream {
-			turn, streamErr := grok.ExecuteStreamTurnWithRetry(r.Context(), a, h.Store, stdReq, w, grok.StreamClaudeMessagesWithTurn, onSwitched)
-			if streamErr != nil {
-				config.Logger.Warn("[grok] stream error", "error", streamErr)
-				status, code := grok.ErrorDetail(turn, streamErr)
+		if a.Provider == "grok" {
+			onSwitched := func(id string) {
 				if historySession != nil {
-					historySession.ErrorTurn(status, streamErr.Error(), code, turn)
+					historySession.SetAccountID(id)
 				}
-				if !grok.StreamCommitted(streamErr) {
-					writeClaudeError(w, status, streamErr.Error())
+			}
+			if stdReq.Stream {
+				turn, streamErr := grok.ExecuteStreamTurnWithRetry(r.Context(), a, h.Store, stdReq, w, grok.StreamClaudeMessagesWithTurn, onSwitched)
+				if streamErr != nil {
+					config.Logger.Warn("[grok] stream error", "error", streamErr)
+					status, code := grok.ErrorDetail(turn, streamErr)
+					if historySession != nil {
+						historySession.ErrorTurn(status, streamErr.Error(), code, turn)
+					}
+					if !grok.StreamCommitted(streamErr) {
+						writeClaudeError(w, status, streamErr.Error())
+					}
+					return true
 				}
+				if historySession != nil {
+					historySession.SuccessTurn(http.StatusOK, turn, responsehistory.GenericUsage(turn))
+				}
+				return true
+			}
+			turn, err := grok.ExecuteTurnWithRetry(r.Context(), a, h.Store, stdReq, onSwitched)
+			if err != nil {
+				status, code := grok.ErrorDetail(turn, err)
+				if historySession != nil {
+					historySession.ErrorTurn(status, err.Error(), code, turn)
+				}
+				writeClaudeError(w, status, err.Error())
 				return true
 			}
 			if historySession != nil {
 				historySession.SuccessTurn(http.StatusOK, turn, responsehistory.GenericUsage(turn))
 			}
+			writeJSON(w, http.StatusOK, claudefmt.BuildMessageResponseFromTurn(
+				fmt.Sprintf("msg_%d", time.Now().UnixNano()),
+				stdReq.ResponseModel,
+				turn,
+				exposeThinking,
+			))
 			return true
 		}
-		turn, err := grok.ExecuteTurnWithRetry(r.Context(), a, h.Store, stdReq, onSwitched)
-		if err != nil {
-			status, code := grok.ErrorDetail(turn, err)
-			if historySession != nil {
-				historySession.ErrorTurn(status, err.Error(), code, turn)
+		if a.Provider == "muse" {
+			onSwitched := func(id string) {
+				if historySession != nil {
+					historySession.SetAccountID(id)
+				}
 			}
-			writeClaudeError(w, status, err.Error())
+			if stdReq.Stream {
+				turn, streamErr := muse.ExecuteStreamTurnWithRetry(r.Context(), a, h.Store, stdReq, w, muse.StreamClaudeMessagesWithTurn, onSwitched)
+				if streamErr != nil {
+					if !muse.StreamCommitted(streamErr) && (errors.Is(streamErr, muse.ErrAllMuseAccountsCoolingDown) || errors.Is(streamErr, muse.ErrMuseWorkerUnavailable)) && tryFallback() {
+						continue
+					}
+					config.Logger.Warn("[muse] stream error", "error", streamErr)
+					status, code := muse.ErrorDetail(turn, streamErr)
+					if historySession != nil {
+						historySession.ErrorTurn(status, streamErr.Error(), code, turn)
+					}
+					if !muse.StreamCommitted(streamErr) {
+						writeClaudeError(w, status, streamErr.Error())
+					}
+					return true
+				}
+				if historySession != nil {
+					historySession.SuccessTurn(http.StatusOK, turn, responsehistory.GenericUsage(turn))
+				}
+				return true
+			}
+			turn, err := muse.ExecuteTurnWithRetry(r.Context(), a, h.Store, stdReq, onSwitched)
+			if err != nil {
+				if (errors.Is(err, muse.ErrAllMuseAccountsCoolingDown) || errors.Is(err, muse.ErrMuseWorkerUnavailable)) && tryFallback() {
+					continue
+				}
+				status, code := muse.ErrorDetail(turn, err)
+				if historySession != nil {
+					historySession.ErrorTurn(status, err.Error(), code, turn)
+				}
+				writeClaudeError(w, status, err.Error())
+				return true
+			}
+			if historySession != nil {
+				historySession.SuccessTurn(http.StatusOK, turn, responsehistory.GenericUsage(turn))
+			}
+			writeJSON(w, http.StatusOK, claudefmt.BuildMessageResponseFromTurn(
+				fmt.Sprintf("msg_%d", time.Now().UnixNano()),
+				stdReq.ResponseModel,
+				turn,
+				exposeThinking,
+			))
+			return true
+		}
+		if a.Provider == "grok" {
+			onSwitched := func(id string) {
+				if historySession != nil {
+					historySession.SetAccountID(id)
+				}
+			}
+			if stdReq.Stream {
+				turn, streamErr := grok.ExecuteStreamTurnWithRetry(r.Context(), a, h.Store, stdReq, w, grok.StreamClaudeMessagesWithTurn, onSwitched)
+				if streamErr != nil {
+					config.Logger.Warn("[grok] stream error", "error", streamErr)
+					status, code := grok.ErrorDetail(turn, streamErr)
+					if historySession != nil {
+						historySession.ErrorTurn(status, streamErr.Error(), code, turn)
+					}
+					if !grok.StreamCommitted(streamErr) {
+						writeClaudeError(w, status, streamErr.Error())
+					}
+					return true
+				}
+				if historySession != nil {
+					historySession.SuccessTurn(http.StatusOK, turn, responsehistory.GenericUsage(turn))
+				}
+				return true
+			}
+			turn, err := grok.ExecuteTurnWithRetry(r.Context(), a, h.Store, stdReq, onSwitched)
+			if err != nil {
+				status, code := grok.ErrorDetail(turn, err)
+				if historySession != nil {
+					historySession.ErrorTurn(status, err.Error(), code, turn)
+				}
+				writeClaudeError(w, status, err.Error())
+				return true
+			}
+			if historySession != nil {
+				historySession.SuccessTurn(http.StatusOK, turn, responsehistory.GenericUsage(turn))
+			}
+			writeJSON(w, http.StatusOK, claudefmt.BuildMessageResponseFromTurn(
+				fmt.Sprintf("msg_%d", time.Now().UnixNano()),
+				stdReq.ResponseModel,
+				turn,
+				exposeThinking,
+			))
+			return true
+		}
+		if stdReq.Stream {
+			h.handleClaudeDirectStream(w, r, a, stdReq, historySession)
+			return true
+		}
+		result, outErr := completionruntime.ExecuteNonStreamWithRetry(r.Context(), h.DS, a, stdReq, completionruntime.Options{
+			RetryEnabled:        true,
+			CurrentInputFile:    h.Store,
+			ExpertPromptSegment: h.Store,
+		})
+		if outErr != nil {
+			if historySession != nil {
+				if completionruntime.IsDirectTokenAuthError(outErr) {
+					historySession.Discard()
+				} else {
+					historySession.ErrorTurn(outErr.Status, outErr.Message, outErr.Code, result.Turn)
+				}
+			}
+			writeClaudeError(w, outErr.Status, outErr.Message)
 			return true
 		}
 		if historySession != nil {
-			historySession.SuccessTurn(http.StatusOK, turn, responsehistory.GenericUsage(turn))
+			historySession.SuccessTurn(http.StatusOK, result.Turn, responsehistory.GenericUsage(result.Turn))
 		}
 		writeJSON(w, http.StatusOK, claudefmt.BuildMessageResponseFromTurn(
 			fmt.Sprintf("msg_%d", time.Now().UnixNano()),
 			stdReq.ResponseModel,
-			turn,
+			result.Turn,
 			exposeThinking,
 		))
 		return true
 	}
-	if stdReq.Stream {
-		h.handleClaudeDirectStream(w, r, a, stdReq, historySession)
-		return true
-	}
-	result, outErr := completionruntime.ExecuteNonStreamWithRetry(r.Context(), h.DS, a, stdReq, completionruntime.Options{
-		RetryEnabled:        true,
-		CurrentInputFile:    h.Store,
-		ExpertPromptSegment: h.Store,
-	})
-	if outErr != nil {
-		if historySession != nil {
-			if completionruntime.IsDirectTokenAuthError(outErr) {
-				historySession.Discard()
-			} else {
-				historySession.ErrorTurn(outErr.Status, outErr.Message, outErr.Code, result.Turn)
-			}
-		}
-		writeClaudeError(w, outErr.Status, outErr.Message)
-		return true
-	}
-	if historySession != nil {
-		historySession.SuccessTurn(http.StatusOK, result.Turn, responsehistory.GenericUsage(result.Turn))
-	}
-	writeJSON(w, http.StatusOK, claudefmt.BuildMessageResponseFromTurn(
-		fmt.Sprintf("msg_%d", time.Now().UnixNano()),
-		stdReq.ResponseModel,
-		result.Turn,
-		exposeThinking,
-	))
-	return true
 }
 
 func (h *Handler) applyCurrentInputFile(ctx context.Context, a *auth.RequestAuth, stdReq promptcompat.StandardRequest) (promptcompat.StandardRequest, error) {
@@ -479,7 +536,7 @@ func (h *Handler) proxyViaOpenAI(w http.ResponseWriter, r *http.Request, store C
 
 	// Use the shared global model resolver so Claude/OpenAI/Gemini stay consistent.
 	translateModel := model
-	if store != nil {
+	if store != nil && !modelroute.HasRoute(store, model) {
 		if norm, normErr := normalizeClaudeRequest(store, cloneMap(req)); normErr == nil && strings.TrimSpace(norm.Standard.ResolvedModel) != "" {
 			translateModel = strings.TrimSpace(norm.Standard.ResolvedModel)
 		}

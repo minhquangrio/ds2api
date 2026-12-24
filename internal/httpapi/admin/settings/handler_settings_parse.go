@@ -222,6 +222,45 @@ func parseSettingsUpdateRequest(req map[string]any) (*config.AdminConfig, *confi
 	return adminCfg, runtimeCfg, respCfg, embCfg, autoDeleteCfg, currentInputCfg, thinkingInjCfg, expertPromptSegCfg, autoRouteVisionCfg, aliasMap, nil
 }
 
+func parseModelRoutesUpdate(req map[string]any) (map[string][]config.ModelRouteTarget, bool, error) {
+	raw, exists := req["model_routes"]
+	if !exists {
+		return nil, false, nil
+	}
+	if raw == nil {
+		return map[string][]config.ModelRouteTarget{}, true, nil
+	}
+	rawMap, ok := raw.(map[string]any)
+	if !ok {
+		return nil, true, fmt.Errorf("model_routes must be an object")
+	}
+	out := make(map[string][]config.ModelRouteTarget, len(rawMap))
+	for source, val := range rawMap {
+		list, ok := val.([]any)
+		if !ok {
+			return nil, true, fmt.Errorf("model_routes[%q] must be an array", source)
+		}
+		targets := make([]config.ModelRouteTarget, 0, len(list))
+		for idx, item := range list {
+			itemMap, ok := item.(map[string]any)
+			if !ok {
+				return nil, true, fmt.Errorf("model_routes[%q][%d] must be an object", source, idx)
+			}
+			modelStr := ""
+			if m, ok := itemMap["model"]; ok && m != nil {
+				modelStr = strings.TrimSpace(fmt.Sprintf("%v", m))
+			}
+			weight := intFrom(itemMap["weight"])
+			targets = append(targets, config.ModelRouteTarget{
+				Model:  modelStr,
+				Weight: weight,
+			})
+		}
+		out[source] = targets
+	}
+	return out, true, nil
+}
+
 func parseGrokSettingsUpdate(req map[string]any) *config.GrokConfig {
 	raw, ok := req["grok"].(map[string]any)
 	if !ok {

@@ -531,6 +531,23 @@ func ResolveModelTarget(store ModelAliasReader, requested string) (ModelTarget, 
 		}
 	}
 
+	if rr, ok := store.(ModelRouteReader); ok && rr != nil {
+		routes := rr.ModelRoutes()
+		if targets := routes[model]; len(targets) > 0 {
+			for _, t := range targets {
+				if t.Weight <= 0 {
+					continue
+				}
+				if target, ok := ResolveModelTarget(modelAliasesMap(aliases), t.Model); ok {
+					return target, true
+				}
+			}
+			if target, ok := ResolveModelTarget(modelAliasesMap(aliases), targets[0].Model); ok {
+				return target, true
+			}
+		}
+	}
+
 	return ModelTarget{}, false
 }
 

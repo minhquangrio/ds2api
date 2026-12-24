@@ -62,6 +62,14 @@ func NormalizeAPIKeyAssignments(cfg *Config, item *APIKey) error {
 			if mName == "" {
 				continue
 			}
+			lowerName := strings.ToLower(mName)
+			if _, isRoute := cfg.ModelRoutes[lowerName]; isRoute {
+				if _, exists := seenModels[lowerName]; !exists {
+					seenModels[lowerName] = struct{}{}
+					normalizedModels = append(normalizedModels, lowerName)
+				}
+				continue
+			}
 			target, ok := ResolveModelTarget(aliasReader, mName)
 			if !ok {
 				return fmt.Errorf("unknown model %q", mName)

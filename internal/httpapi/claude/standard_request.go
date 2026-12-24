@@ -17,6 +17,10 @@ type claudeNormalizedRequest struct {
 }
 
 func normalizeClaudeRequest(store ConfigReader, req map[string]any) (claudeNormalizedRequest, error) {
+	return normalizeClaudeRequestWithTarget(store, req, config.ModelTarget{}, false)
+}
+
+func normalizeClaudeRequestWithTarget(store ConfigReader, req map[string]any, target config.ModelTarget, hasTarget bool) (claudeNormalizedRequest, error) {
 	model, _ := req["model"].(string)
 	messagesRaw, _ := req["messages"].([]any)
 	if strings.TrimSpace(model) == "" || len(messagesRaw) == 0 {
@@ -34,6 +38,9 @@ func normalizeClaudeRequest(store ConfigReader, req map[string]any) (claudeNorma
 
 	dsPayload := convertClaudeToDeepSeek(payload, store)
 	dsModel, _ := dsPayload["model"].(string)
+	if hasTarget && strings.TrimSpace(target.Canonical) != "" {
+		dsModel = strings.TrimSpace(target.Canonical)
+	}
 	defaultThinkingEnabled, searchEnabled, ok := config.GetModelConfig(dsModel)
 	if !ok {
 		searchEnabled = false

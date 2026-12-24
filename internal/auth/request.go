@@ -180,134 +180,7 @@ func (r *Resolver) DetermineForProvider(req *http.Request, provider string) (*Re
 }
 
 func (r *Resolver) acquireManagedRequestAuthByProvider(ctx context.Context, callerID, target, provider, targetTier string, toolsEnabled bool, policy config.KeyPolicy) (*RequestAuth, error) {
-	effectiveProvider := strings.ToLower(strings.TrimSpace(provider))
-	if effectiveProvider == "" {
-		effectiveProvider = "deepseek"
-	}
-
-	if target != "" && len(policy.Accounts) > 0 {
-		if acc, ok := r.Store.FindAccount(target); ok {
-			if !accountAllowed(policy.Accounts, acc) {
-				return nil, ErrAccountNotAllowed
-			}
-		} else {
-			if _, ok := policy.Accounts[target]; !ok {
-				return nil, ErrAccountNotAllowed
-			}
-		}
-	}
-
-	if effectiveProvider == "gemini" {
-		if countConfiguredAccountsForProvider(r.Store.Accounts(), "gemini") == 0 {
-			if r.Store.ModelFallbackToDeepSeek() {
-				effectiveProvider = "deepseek"
-			} else {
-				return nil, ErrNoProviderAccount
-			}
-		}
-	}
-
-	if effectiveProvider == "codex" && !r.Store.CodexEnabled() {
-		return nil, ErrNoProviderAccount
-	}
-
-	if effectiveProvider == "muse" {
-		if !r.Store.MuseEnabled() {
-			return nil, ErrNoProviderAccount
-		}
-		if countConfiguredAccountsForProvider(r.Store.Accounts(), "muse") == 0 {
-			return nil, ErrNoProviderAccount
-		}
-	}
-
-	if effectiveProvider == "grok" {
-		if !r.Store.GrokEnabled() {
-			return nil, ErrNoProviderAccount
-		}
-		if countConfiguredAccountsForProvider(r.Store.Accounts(), "grok") == 0 {
-			return nil, ErrNoProviderAccount
-		}
-	}
-
-	tried := map[string]bool{}
-	var lastEnsureErr error
-	filter := account.AccountFilter(func(acc config.Account) bool {
-		if effectiveProvider == "grok" && targetTier != "" && !acc.MatchesGrokTier(targetTier) {
-			return false
-		}
-		return acc.MatchesPoolType(toolsEnabled) &&
-			acc.AccountProvider() == effectiveProvider &&
-			accountAllowed(policy.Accounts, acc)
-	})
-	totalAccounts := countAllowedAccountsForProviderTier(r.Store.Accounts(), effectiveProvider, targetTier, policy.Accounts)
-	const maxInitialGeminiProxyWait = 15 * time.Second
-	waitedProxyCooldown := false
-
-	for {
-		if target == "" && len(tried) >= totalAccounts {
-			if lastEnsureErr != nil {
-				return nil, lastEnsureErr
-			}
-			if effectiveProvider == "gemini" || effectiveProvider == "muse" || effectiveProvider == "grok" {
-				if totalAccounts == 0 {
-					return nil, ErrNoProviderAccount
-				}
-				return nil, ErrAllAccountsBusy
-			}
-			return nil, ErrNoAccount
-		}
-		acc, ok := r.Pool.AcquireWait(ctx, target, tried, filter)
-		if !ok {
-			if !waitedProxyCooldown && effectiveProvider == "gemini" && target == "" && ctx.Err() == nil {
-				if waitDur, found := r.Pool.EarliestProxyWait(tried, filter); found && waitDur > 0 && waitDur <= maxInitialGeminiProxyWait {
-					waitedProxyCooldown = true
-					timer := time.NewTimer(waitDur + 15*time.Millisecond)
-					select {
-					case <-ctx.Done():
-						timer.Stop()
-					case <-timer.C:
-						continue
-					}
-				}
-			}
-			if lastEnsureErr != nil {
-				return nil, lastEnsureErr
-			}
-			if effectiveProvider == "gemini" || effectiveProvider == "muse" || effectiveProvider == "grok" {
-				if totalAccounts == 0 {
-					return nil, ErrNoProviderAccount
-				}
-				return nil, ErrAllAccountsBusy
-			}
-			return nil, ErrNoAccount
-		}
-
-		a := &RequestAuth{
-			UseConfigToken:  true,
-			Provider:        effectiveProvider,
-			CallerID:        callerID,
-			AccountID:       acc.Identifier(),
-			TargetAccount:   target,
-			TargetTier:      targetTier,
-			Account:         acc,
-			TriedAccounts:   tried,
-			TriedProxies:    map[string]bool{},
-			ToolsEnabled:    toolsEnabled,
-			AllowedAccounts: policy.Accounts,
-			resolver:        r,
-		}
-
-		if err := r.ensureManagedToken(ctx, a); err != nil {
-			lastEnsureErr = err
-			tried[a.AccountID] = true
-			r.Pool.Release(a.AccountID)
-			if target != "" {
-				return nil, err
-			}
-			continue
-		}
-		return a, nil
-	}
+	return r.acquireManagedForProvider(ctx, callerID, target, provider, targetTier, toolsEnabled, policy, true, true)
 }
 
 // DetermineCaller resolves caller identity without acquiring any pooled account.
@@ -370,6 +243,9 @@ func ToolsDisabledFromContext(ctx context.Context) bool {
 }
 
 func (r *Resolver) loginAndPersist(ctx context.Context, a *RequestAuth) error {
+	if r == nil || r.Login == nil {
+		return errors.New("deepseek login handler unavailable")
+	}
 	token, err := r.Login(ctx, a.Account)
 	if err != nil {
 		return err

@@ -29,6 +29,9 @@ func (c Config) MarshalJSON() ([]byte, error) {
 	if len(c.ModelAliases) > 0 {
 		m["model_aliases"] = c.ModelAliases
 	}
+	if len(c.ModelRoutes) > 0 {
+		m["model_routes"] = c.ModelRoutes
+	}
 	if c.ModelFallbackToDeepSeek {
 		m["model_fallback_to_deepseek"] = c.ModelFallbackToDeepSeek
 	}
@@ -114,6 +117,10 @@ func (c *Config) UnmarshalJSON(b []byte) error {
 			// Removed legacy mapping fields are ignored instead of persisted.
 		case "model_aliases":
 			if err := json.Unmarshal(v, &c.ModelAliases); err != nil {
+				return fmt.Errorf("invalid field %q: %w", k, err)
+			}
+		case "model_routes":
+			if err := json.Unmarshal(v, &c.ModelRoutes); err != nil {
 				return fmt.Errorf("invalid field %q: %w", k, err)
 			}
 		case "model_fallback_to_deepseek":
@@ -218,6 +225,7 @@ func (c Config) Clone() Config {
 		Accounts:                slices.Clone(c.Accounts),
 		Proxies:                 slices.Clone(c.Proxies),
 		ModelAliases:            cloneStringMap(c.ModelAliases),
+		ModelRoutes:             cloneModelRoutes(c.ModelRoutes),
 		ModelFallbackToDeepSeek: c.ModelFallbackToDeepSeek,
 		Admin:                   c.Admin,
 		Runtime:                 c.Runtime,

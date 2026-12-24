@@ -20,7 +20,18 @@ func normalizeGeminiRequest(store ConfigReader, routeModel string, req map[strin
 	if !ok {
 		return promptcompat.StandardRequest{}, fmt.Errorf("model %q is not available", requestedModel)
 	}
-	resolvedModel := target.Canonical
+	return normalizeGeminiRequestWithTarget(requestedModel, req, stream, target)
+}
+
+func normalizeGeminiRequestWithTarget(routeModel string, req map[string]any, stream bool, target config.ModelTarget) (promptcompat.StandardRequest, error) {
+	requestedModel := strings.TrimSpace(routeModel)
+	if requestedModel == "" {
+		return promptcompat.StandardRequest{}, fmt.Errorf("model is required in request path")
+	}
+	resolvedModel := strings.TrimSpace(target.Canonical)
+	if resolvedModel == "" {
+		return promptcompat.StandardRequest{}, fmt.Errorf("model %q is not available", requestedModel)
+	}
 	defaultThinkingEnabled, searchEnabled, _ := config.GetModelConfig(resolvedModel)
 	thinkingEnabled := util.ResolveThinkingEnabled(req, defaultThinkingEnabled)
 	if config.IsNoThinkingModel(resolvedModel) {

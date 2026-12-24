@@ -66,6 +66,20 @@ func (h *Handler) updateConfig(w http.ResponseWriter, r *http.Request) {
 			}
 			c.ModelAliases = aliases
 		}
+		if rawRoutes, ok := req["model_routes"].(map[string]any); ok {
+			rawBytes, err := json.Marshal(rawRoutes)
+			if err != nil {
+				return err
+			}
+			var routes map[string][]config.ModelRouteTarget
+			if err := json.Unmarshal(rawBytes, &routes); err != nil {
+				return fmt.Errorf("invalid model_routes: %w", err)
+			}
+			if err := config.ValidateModelRoutes(routes, c.ModelAliases); err != nil {
+				return err
+			}
+			c.ModelRoutes = routes
+		}
 		for i := range c.APIKeys {
 			if err := config.NormalizeAPIKeyAssignments(c, &c.APIKeys[i]); err != nil {
 				return err

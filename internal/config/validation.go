@@ -41,6 +41,9 @@ func ValidateConfig(c Config) error {
 	if err := ValidateAccountProxyReferences(c.Accounts, c.Proxies); err != nil {
 		return err
 	}
+	if err := ValidateModelRoutes(c.ModelRoutes, c.ModelAliases); err != nil {
+		return err
+	}
 	return nil
 }
 

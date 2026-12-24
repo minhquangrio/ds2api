@@ -8,30 +8,31 @@ import (
 )
 
 type Config struct {
-	Keys                    []string                   `json:"keys,omitempty"`
-	APIKeys                 []APIKey                   `json:"api_keys,omitempty"`
-	Accounts                []Account                  `json:"accounts,omitempty"`
-	Proxies                 []Proxy                    `json:"proxies,omitempty"`
-	ModelAliases            map[string]string          `json:"model_aliases,omitempty"`
-	ModelFallbackToDeepSeek bool                       `json:"model_fallback_to_deepseek,omitempty"`
-	Admin                   AdminConfig                `json:"admin,omitempty"`
-	Runtime                 RuntimeConfig              `json:"runtime,omitempty"`
-	Responses               ResponsesConfig            `json:"responses,omitempty"`
-	Embeddings              EmbeddingsConfig           `json:"embeddings,omitempty"`
-	AutoDelete              AutoDeleteConfig           `json:"auto_delete"`
-	CurrentInputFile        CurrentInputFileConfig     `json:"current_input_file,omitempty"`
-	ThinkingInjection       ThinkingInjectionConfig    `json:"thinking_injection,omitempty"`
-	ExpertTextFileInline    ExpertTextFileInlineConfig `json:"expert_text_file_inline,omitempty"`
-	ExpertPromptSegment     ExpertPromptSegmentConfig  `json:"expert_prompt_segment,omitempty"`
-	AutoRouteVision         AutoRouteVisionConfig      `json:"auto_route_vision,omitempty"`
-	ElasticPool             ElasticPoolConfig          `json:"elastic_pool,omitempty"`
-	Codex                   CodexConfig                `json:"codex,omitempty"`
-	Muse                    MuseConfig                 `json:"muse,omitempty"`
-	Grok                    GrokConfig                 `json:"grok,omitempty"`
-	Vercel                  VercelConfig               `json:"vercel,omitempty"`
-	VercelSyncHash          string                     `json:"_vercel_sync_hash,omitempty"`
-	VercelSyncTime          int64                      `json:"_vercel_sync_time,omitempty"`
-	AdditionalFields        map[string]any             `json:"-"`
+	Keys                    []string                      `json:"keys,omitempty"`
+	APIKeys                 []APIKey                      `json:"api_keys,omitempty"`
+	Accounts                []Account                     `json:"accounts,omitempty"`
+	Proxies                 []Proxy                       `json:"proxies,omitempty"`
+	ModelAliases            map[string]string             `json:"model_aliases,omitempty"`
+	ModelRoutes             map[string][]ModelRouteTarget `json:"model_routes,omitempty"`
+	ModelFallbackToDeepSeek bool                          `json:"model_fallback_to_deepseek,omitempty"`
+	Admin                   AdminConfig                   `json:"admin,omitempty"`
+	Runtime                 RuntimeConfig                 `json:"runtime,omitempty"`
+	Responses               ResponsesConfig               `json:"responses,omitempty"`
+	Embeddings              EmbeddingsConfig              `json:"embeddings,omitempty"`
+	AutoDelete              AutoDeleteConfig              `json:"auto_delete"`
+	CurrentInputFile        CurrentInputFileConfig        `json:"current_input_file,omitempty"`
+	ThinkingInjection       ThinkingInjectionConfig       `json:"thinking_injection,omitempty"`
+	ExpertTextFileInline    ExpertTextFileInlineConfig    `json:"expert_text_file_inline,omitempty"`
+	ExpertPromptSegment     ExpertPromptSegmentConfig     `json:"expert_prompt_segment,omitempty"`
+	AutoRouteVision         AutoRouteVisionConfig         `json:"auto_route_vision,omitempty"`
+	ElasticPool             ElasticPoolConfig             `json:"elastic_pool,omitempty"`
+	Codex                   CodexConfig                   `json:"codex,omitempty"`
+	Muse                    MuseConfig                    `json:"muse,omitempty"`
+	Grok                    GrokConfig                    `json:"grok,omitempty"`
+	Vercel                  VercelConfig                  `json:"vercel,omitempty"`
+	VercelSyncHash          string                        `json:"_vercel_sync_hash,omitempty"`
+	VercelSyncTime          int64                         `json:"_vercel_sync_time,omitempty"`
+	AdditionalFields        map[string]any                `json:"-"`
 }
 
 type CodexConfig struct {
@@ -218,6 +219,7 @@ func (c *Config) NormalizeCredentials() {
 
 	c.Vercel = NormalizeVercelConfig(c.Vercel)
 	c.normalizeModelAliases()
+	c.normalizeModelRoutes()
 }
 
 // DropInvalidAccounts removes accounts that cannot be addressed by admin APIs

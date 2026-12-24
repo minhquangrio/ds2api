@@ -18,6 +18,7 @@ import (
 	openaifmt "ds2api/internal/format/openai"
 	"ds2api/internal/geminiweb"
 	"ds2api/internal/grok"
+	"ds2api/internal/modelroute"
 	"ds2api/internal/muse"
 	"ds2api/internal/promptcompat"
 	"ds2api/internal/sse"
@@ -54,15 +55,8 @@ func (h *Handler) ChatCompletions(w http.ResponseWriter, r *http.Request) {
 	}
 
 	requestedModel, _ := req["model"].(string)
-	target, targetResolved := config.ResolveModelTarget(h.Store, requestedModel)
-	if targetResolved && target.Provider != "" {
-		r.Header.Set("X-Ds2-Target-Provider", target.Provider)
-		if target.Provider == "grok" {
-			r.Header.Set("X-Ds2-Target-Tier", config.GrokRequiredTier(target.Canonical))
-		}
-	}
-
-	a, err := h.Auth.Determine(r)
+	plan, targetResolved := modelroute.BuildPlan(h.Store, requestedModel)
+	a, chosenTarget, chosenIdx, err := plan.Acquire(h.Auth, r, 0)
 	if err != nil {
 		status, detail := auth.MapAuthStatus(err)
 		writeOpenAIError(w, status, detail)
@@ -75,7 +69,24 @@ func (h *Handler) ChatCompletions(w http.ResponseWriter, r *http.Request) {
 	}()
 
 	r = r.WithContext(auth.WithAuth(r.Context(), a))
-	originalModel, rerouted := promptcompat.MaybeAutoRouteVision(req, h.Store)
+	var (
+		originalModel string
+		rerouted      bool
+	)
+	if !targetResolved || chosenTarget.Provider == "" || chosenTarget.Provider == "deepseek" {
+		staticCanon := modelroute.StaticCanonical(h.Store, requestedModel)
+		if targetResolved && chosenTarget.Canonical != "" && !strings.EqualFold(staticCanon, chosenTarget.Canonical) {
+			req["model"] = chosenTarget.Canonical
+			_, rerouted = promptcompat.MaybeAutoRouteVision(req, h.Store)
+			if rerouted {
+				originalModel = strings.TrimSpace(requestedModel)
+			} else if strings.TrimSpace(requestedModel) != "" {
+				req["model"] = requestedModel
+			}
+		} else {
+			originalModel, rerouted = promptcompat.MaybeAutoRouteVision(req, h.Store)
+		}
+	}
 	if err := h.preprocessInlineFileInputs(r.Context(), a, req); err != nil {
 		writeOpenAIInlineFileError(w, err)
 		return
@@ -91,97 +102,145 @@ func (h *Handler) ChatCompletions(w http.ResponseWriter, r *http.Request) {
 		delete(req, "tools")
 		delete(req, "tool_choice")
 	}
-	stdReq, err := promptcompat.NormalizeOpenAIChatRequest(h.Store, req, requestTraceID(r))
+	prepareStdReq := func(curAuth *auth.RequestAuth, target config.ModelTarget, resolved bool) (promptcompat.StandardRequest, int, error) {
+		var (
+			sr   promptcompat.StandardRequest
+			nErr error
+		)
+		if resolved && !rerouted && strings.TrimSpace(target.Canonical) != "" {
+			sr, nErr = promptcompat.NormalizeOpenAIChatRequestWithTarget(req, requestTraceID(r), target, requestedModel)
+		} else {
+			sr, nErr = promptcompat.NormalizeOpenAIChatRequest(h.Store, req, requestTraceID(r))
+		}
+		if nErr != nil {
+			return promptcompat.StandardRequest{}, http.StatusBadRequest, nErr
+		}
+		if rerouted && originalModel != "" {
+			sr.RequestedModel = originalModel
+			sr.ResponseModel = originalModel
+		} else if rerouted && strings.TrimSpace(requestedModel) != "" {
+			sr.RequestedModel = strings.TrimSpace(requestedModel)
+			sr.ResponseModel = strings.TrimSpace(requestedModel)
+		}
+		outReq, fileErr := h.applyCurrentInputFile(r.Context(), curAuth, sr)
+		if fileErr != nil {
+			status, _ := mapCurrentInputFileError(fileErr)
+			return promptcompat.StandardRequest{}, status, fileErr
+		}
+		return outReq, http.StatusOK, nil
+	}
+	stdReq, prepStatus, err := prepareStdReq(a, chosenTarget, targetResolved)
 	if err != nil {
-		writeOpenAIError(w, http.StatusBadRequest, err.Error())
+		msg := err.Error()
+		if prepStatus != http.StatusBadRequest {
+			_, msg = mapCurrentInputFileError(err)
+		}
+		writeOpenAIError(w, prepStatus, msg)
 		return
 	}
-	if err := h.Auth.EnforceKeyModelQuota(r, h.UsageLedger, stdReq.ResolvedModel); err != nil {
+	quotaModel := plan.QuotaModel
+	if quotaModel == "" {
+		quotaModel = stdReq.ResolvedModel
+	}
+	if err := h.Auth.EnforceKeyModelQuota(r, h.UsageLedger, quotaModel); err != nil {
 		status, detail := auth.MapAuthStatus(err)
 		writeOpenAIError(w, status, detail)
 		return
 	}
-	if rerouted && originalModel != "" {
-		stdReq.RequestedModel = originalModel
-		stdReq.ResponseModel = originalModel
-	}
-	stdReq, err = h.applyCurrentInputFile(r.Context(), a, stdReq)
-	if err != nil {
-		status, message := mapCurrentInputFileError(err)
-		writeOpenAIError(w, status, message)
-		return
-	}
 	historySession := startChatHistory(h.ChatHistory, h.UsageLedger, r, a, stdReq)
 
-	if a.Provider == "gemini" {
-		onSwitched := func(newAccountID string) {
-			if historySession != nil {
-				historySession.updateAccountID(newAccountID)
-			}
+	tryFallback := func() bool {
+		if chosenIdx < 0 || chosenIdx+1 >= len(plan.Candidates) {
+			return false
 		}
-		if !stdReq.Stream {
-			turn, err := geminiweb.ExecuteTurnWithRetry(r.Context(), a, h.Store, stdReq, onSwitched)
-			if err != nil {
+		nextA, nextTarget, nextIdx, nextErr := plan.Acquire(h.Auth, r, chosenIdx+1)
+		if nextErr != nil {
+			return false
+		}
+		nextReq, _, prepErr := prepareStdReq(nextA, nextTarget, true)
+		if prepErr != nil {
+			h.Auth.Release(nextA)
+			return false
+		}
+		h.Auth.Release(a)
+		a = nextA
+		chosenTarget = nextTarget
+		chosenIdx = nextIdx
+		stdReq = nextReq
+		r = r.WithContext(auth.WithAuth(r.Context(), a))
+		if historySession != nil {
+			historySession.updateAccountID(a.AccountID)
+		}
+		return true
+	}
+
+	for {
+		if a.Provider == "gemini" {
+			onSwitched := func(newAccountID string) {
+				if historySession != nil {
+					historySession.updateAccountID(newAccountID)
+				}
+			}
+			if !stdReq.Stream {
+				turn, err := geminiweb.ExecuteTurnWithRetry(r.Context(), a, h.Store, stdReq, onSwitched)
+				if err != nil {
+					if errors.Is(err, geminiweb.ErrAllGeminiAccountsCoolingDown) && tryFallback() {
+						continue
+					}
+					statusCode := http.StatusBadGateway
+					errCode := "upstream_error"
+					if errors.Is(err, geminiweb.ErrAllGeminiAccountsCoolingDown) {
+						statusCode = http.StatusTooManyRequests
+						errCode = "all_gemini_accounts_cooling_down"
+					}
+					if historySession != nil {
+						historySession.error(statusCode, err.Error(), errCode, "", "")
+					}
+					writeOpenAIErrorWithCode(w, statusCode, err.Error(), errCode)
+					return
+				}
+				respBody := openaifmt.BuildChatCompletionWithToolCalls("gemini-"+time.Now().Format("20060102150405"), stdReq.ResponseModel, turn.Prompt, turn.Thinking, turn.Text, turn.ToolCalls, stdReq.ToolsRaw)
+				respBody["usage"] = assistantturn.OpenAIChatUsage(turn)
+				if historySession != nil {
+					historySession.success(http.StatusOK, turn.Thinking, turn.Text, "stop", assistantturn.OpenAIChatUsage(turn))
+				}
+				writeJSON(w, http.StatusOK, respBody)
+				return
+			}
+
+			// History is recorded only after the stream finishes, so a failed or
+			// truncated stream is not logged as a successful reply. SSE bytes are
+			// already on the wire by then, so the error is recorded, not written.
+			thinking, text, streamErr := geminiweb.ExecuteStreamWithRetry(
+				r.Context(), a, h.Store, stdReq, w, geminiweb.StreamOpenAIChatBuffered, onSwitched,
+			)
+			if streamErr != nil {
+				if thinking == "" && text == "" && errors.Is(streamErr, geminiweb.ErrAllGeminiAccountsCoolingDown) && tryFallback() {
+					continue
+				}
+				config.Logger.Warn("[gemini] stream error", "error", streamErr)
 				statusCode := http.StatusBadGateway
 				errCode := "upstream_error"
-				if errors.Is(err, geminiweb.ErrAllGeminiAccountsCoolingDown) {
+				if errors.Is(streamErr, geminiweb.ErrAllGeminiAccountsCoolingDown) {
 					statusCode = http.StatusTooManyRequests
 					errCode = "all_gemini_accounts_cooling_down"
 				}
 				if historySession != nil {
-					historySession.error(statusCode, err.Error(), errCode, "", "")
+					historySession.error(statusCode, streamErr.Error(), errCode, thinking, text)
 				}
-				writeOpenAIErrorWithCode(w, statusCode, err.Error(), errCode)
+				if thinking == "" && text == "" {
+					writeOpenAIErrorWithCode(w, statusCode, streamErr.Error(), errCode)
+				}
 				return
 			}
-			respBody := openaifmt.BuildChatCompletionWithToolCalls("gemini-"+time.Now().Format("20060102150405"), stdReq.ResponseModel, turn.Prompt, turn.Thinking, turn.Text, turn.ToolCalls, stdReq.ToolsRaw)
-			respBody["usage"] = assistantturn.OpenAIChatUsage(turn)
 			if historySession != nil {
-				historySession.success(http.StatusOK, turn.Thinking, turn.Text, "stop", assistantturn.OpenAIChatUsage(turn))
+				historySession.success(http.StatusOK, thinking, text, "stop", nil)
 			}
-			writeJSON(w, http.StatusOK, respBody)
 			return
 		}
 
-		// History is recorded only after the stream finishes, so a failed or
-		// truncated stream is not logged as a successful reply. SSE bytes are
-		// already on the wire by then, so the error is recorded, not written.
-		thinking, text, streamErr := geminiweb.ExecuteStreamWithRetry(
-			r.Context(), a, h.Store, stdReq, w, geminiweb.StreamOpenAIChatBuffered, onSwitched,
-		)
-		if streamErr != nil {
-			config.Logger.Warn("[gemini] stream error", "error", streamErr)
-			statusCode := http.StatusBadGateway
-			errCode := "upstream_error"
-			if errors.Is(streamErr, geminiweb.ErrAllGeminiAccountsCoolingDown) {
-				statusCode = http.StatusTooManyRequests
-				errCode = "all_gemini_accounts_cooling_down"
-			}
-			if historySession != nil {
-				historySession.error(statusCode, streamErr.Error(), errCode, thinking, text)
-			}
-			if thinking == "" && text == "" {
-				writeOpenAIErrorWithCode(w, statusCode, streamErr.Error(), errCode)
-			}
-			return
-		}
-		if historySession != nil {
-			historySession.success(http.StatusOK, thinking, text, "stop", nil)
-		}
-		return
-	}
-
-	if a.Provider == "codex" {
-		client, err := codex.DefaultRuntime().GetClient(r.Context(), a.Account, h.Store)
-		if err != nil {
-			if historySession != nil {
-				historySession.error(http.StatusBadGateway, err.Error(), "upstream_error", "", "")
-			}
-			writeOpenAIError(w, http.StatusBadGateway, err.Error())
-			return
-		}
-		if !stdReq.Stream {
-			turn, err := codex.ExecuteTurn(r.Context(), client, stdReq)
+		if a.Provider == "codex" {
+			client, err := codex.DefaultRuntime().GetClient(r.Context(), a.Account, h.Store)
 			if err != nil {
 				if historySession != nil {
 					historySession.error(http.StatusBadGateway, err.Error(), "upstream_error", "", "")
@@ -189,81 +248,98 @@ func (h *Handler) ChatCompletions(w http.ResponseWriter, r *http.Request) {
 				writeOpenAIError(w, http.StatusBadGateway, err.Error())
 				return
 			}
-			respBody := openaifmt.BuildChatCompletionWithToolCalls("codex-"+time.Now().Format("20060102150405"), stdReq.ResponseModel, turn.Prompt, turn.Thinking, turn.Text, turn.ToolCalls, stdReq.ToolsRaw)
-			respBody["usage"] = assistantturn.OpenAIChatUsage(turn)
-			if historySession != nil {
-				historySession.success(http.StatusOK, turn.Thinking, turn.Text, "stop", assistantturn.OpenAIChatUsage(turn))
+			if !stdReq.Stream {
+				turn, err := codex.ExecuteTurn(r.Context(), client, stdReq)
+				if err != nil {
+					if historySession != nil {
+						historySession.error(http.StatusBadGateway, err.Error(), "upstream_error", "", "")
+					}
+					writeOpenAIError(w, http.StatusBadGateway, err.Error())
+					return
+				}
+				respBody := openaifmt.BuildChatCompletionWithToolCalls("codex-"+time.Now().Format("20060102150405"), stdReq.ResponseModel, turn.Prompt, turn.Thinking, turn.Text, turn.ToolCalls, stdReq.ToolsRaw)
+				respBody["usage"] = assistantturn.OpenAIChatUsage(turn)
+				if historySession != nil {
+					historySession.success(http.StatusOK, turn.Thinking, turn.Text, "stop", assistantturn.OpenAIChatUsage(turn))
+				}
+				writeJSON(w, http.StatusOK, respBody)
+				return
 			}
-			writeJSON(w, http.StatusOK, respBody)
+
+			thinking, text, streamErr := codex.StreamOpenAIChat(r.Context(), client, stdReq, w)
+			if streamErr != nil {
+				config.Logger.Warn("[codex] stream error", "error", streamErr)
+				if historySession != nil {
+					historySession.error(http.StatusBadGateway, streamErr.Error(), "upstream_error", thinking, text)
+				}
+				return
+			}
+			if historySession != nil {
+				historySession.success(http.StatusOK, thinking, text, "stop", nil)
+			}
 			return
 		}
 
-		thinking, text, streamErr := codex.StreamOpenAIChat(r.Context(), client, stdReq, w)
-		if streamErr != nil {
-			config.Logger.Warn("[codex] stream error", "error", streamErr)
-			if historySession != nil {
-				historySession.error(http.StatusBadGateway, streamErr.Error(), "upstream_error", thinking, text)
+		if a.Provider == "muse" {
+			onSwitched := func(newAccountID string) {
+				if historySession != nil {
+					historySession.updateAccountID(newAccountID)
+				}
 			}
-			return
-		}
-		if historySession != nil {
-			historySession.success(http.StatusOK, thinking, text, "stop", nil)
-		}
-		return
-	}
+			if !stdReq.Stream {
+				turn, err := muse.ExecuteTurnWithRetry(r.Context(), a, h.Store, stdReq, onSwitched)
+				if err != nil {
+					if (errors.Is(err, muse.ErrAllMuseAccountsCoolingDown) || errors.Is(err, muse.ErrMuseWorkerUnavailable)) && tryFallback() {
+						continue
+					}
+					statusCode, errCode := muse.ErrorDetail(turn, err)
+					if errors.Is(err, muse.ErrAllMuseAccountsCoolingDown) {
+						statusCode = http.StatusTooManyRequests
+						errCode = "all_muse_accounts_cooling_down"
+					}
+					if historySession != nil {
+						historySession.error(statusCode, err.Error(), errCode, historyThinkingForArchive(turn.RawThinking, turn.DetectionThinking, turn.Thinking), historyTextForArchive(turn.RawText, turn.Text))
+					}
+					writeOpenAIErrorWithCode(w, statusCode, err.Error(), errCode)
+					return
+				}
+				respBody := openaifmt.BuildChatCompletionWithToolCalls("muse-"+time.Now().Format("20060102150405"), stdReq.ResponseModel, turn.Prompt, turn.Thinking, turn.Text, turn.ToolCalls, stdReq.ToolsRaw)
+				respBody["usage"] = assistantturn.OpenAIChatUsage(turn)
+				respBody["choices"].([]map[string]any)[0]["finish_reason"] = assistantturn.FinishReason(turn)
+				if historySession != nil {
+					historySession.success(http.StatusOK, historyThinkingForArchive(turn.RawThinking, turn.DetectionThinking, turn.Thinking), historyTextForArchive(turn.RawText, turn.Text), assistantturn.FinishReason(turn), assistantturn.OpenAIChatUsage(turn))
+				}
+				writeJSON(w, http.StatusOK, respBody)
+				return
+			}
 
-	if a.Provider == "muse" {
-		onSwitched := func(newAccountID string) {
-			if historySession != nil {
-				historySession.updateAccountID(newAccountID)
-			}
-		}
-		if !stdReq.Stream {
-			turn, err := muse.ExecuteTurnWithRetry(r.Context(), a, h.Store, stdReq, onSwitched)
-			if err != nil {
-				statusCode, errCode := muse.ErrorDetail(turn, err)
-				if errors.Is(err, muse.ErrAllMuseAccountsCoolingDown) {
+			turn, streamErr := muse.ExecuteStreamTurnWithRetry(
+				r.Context(), a, h.Store, stdReq, w, muse.StreamOpenAIChatWithTurn, onSwitched,
+			)
+			if streamErr != nil {
+				if !muse.StreamCommitted(streamErr) && (errors.Is(streamErr, muse.ErrAllMuseAccountsCoolingDown) || errors.Is(streamErr, muse.ErrMuseWorkerUnavailable)) && tryFallback() {
+					continue
+				}
+				config.Logger.Warn("[muse] stream error", "error", streamErr)
+				statusCode, errCode := muse.ErrorDetail(turn, streamErr)
+				if errors.Is(streamErr, muse.ErrAllMuseAccountsCoolingDown) {
 					statusCode = http.StatusTooManyRequests
 					errCode = "all_muse_accounts_cooling_down"
 				}
 				if historySession != nil {
-					historySession.error(statusCode, err.Error(), errCode, historyThinkingForArchive(turn.RawThinking, turn.DetectionThinking, turn.Thinking), historyTextForArchive(turn.RawText, turn.Text))
+					historySession.error(statusCode, streamErr.Error(), errCode, historyThinkingForArchive(turn.RawThinking, turn.DetectionThinking, turn.Thinking), historyTextForArchive(turn.RawText, turn.Text))
 				}
-				writeOpenAIErrorWithCode(w, statusCode, err.Error(), errCode)
+				if !muse.StreamCommitted(streamErr) {
+					writeOpenAIErrorWithCode(w, statusCode, streamErr.Error(), errCode)
+				}
 				return
 			}
-			respBody := openaifmt.BuildChatCompletionWithToolCalls("muse-"+time.Now().Format("20060102150405"), stdReq.ResponseModel, turn.Prompt, turn.Thinking, turn.Text, turn.ToolCalls, stdReq.ToolsRaw)
-			respBody["usage"] = assistantturn.OpenAIChatUsage(turn)
-			respBody["choices"].([]map[string]any)[0]["finish_reason"] = assistantturn.FinishReason(turn)
 			if historySession != nil {
 				historySession.success(http.StatusOK, historyThinkingForArchive(turn.RawThinking, turn.DetectionThinking, turn.Thinking), historyTextForArchive(turn.RawText, turn.Text), assistantturn.FinishReason(turn), assistantturn.OpenAIChatUsage(turn))
 			}
-			writeJSON(w, http.StatusOK, respBody)
 			return
 		}
-
-		turn, streamErr := muse.ExecuteStreamTurnWithRetry(
-			r.Context(), a, h.Store, stdReq, w, muse.StreamOpenAIChatWithTurn, onSwitched,
-		)
-		if streamErr != nil {
-			config.Logger.Warn("[muse] stream error", "error", streamErr)
-			statusCode, errCode := muse.ErrorDetail(turn, streamErr)
-			if errors.Is(streamErr, muse.ErrAllMuseAccountsCoolingDown) {
-				statusCode = http.StatusTooManyRequests
-				errCode = "all_muse_accounts_cooling_down"
-			}
-			if historySession != nil {
-				historySession.error(statusCode, streamErr.Error(), errCode, historyThinkingForArchive(turn.RawThinking, turn.DetectionThinking, turn.Thinking), historyTextForArchive(turn.RawText, turn.Text))
-			}
-			if !muse.StreamCommitted(streamErr) {
-				writeOpenAIErrorWithCode(w, statusCode, streamErr.Error(), errCode)
-			}
-			return
-		}
-		if historySession != nil {
-			historySession.success(http.StatusOK, historyThinkingForArchive(turn.RawThinking, turn.DetectionThinking, turn.Thinking), historyTextForArchive(turn.RawText, turn.Text), assistantturn.FinishReason(turn), assistantturn.OpenAIChatUsage(turn))
-		}
-		return
+		break
 	}
 
 	if a.Provider == "grok" {

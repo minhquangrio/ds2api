@@ -39,6 +39,54 @@ const DEFAULT_FORM = {
         temporary: true,
     },
     model_aliases_text: '{}',
+    model_routes_list: [],
+}
+
+function modelRoutesObjToList(routes) {
+    if (!routes || typeof routes !== 'object' || Array.isArray(routes)) {
+        return []
+    }
+    return Object.entries(routes)
+        .filter(([source, targets]) => String(source || '').trim() && Array.isArray(targets))
+        .map(([source, targets]) => ({
+            source: String(source).trim().toLowerCase(),
+            targets: targets.map((item) => ({
+                model: String(item?.model || '').trim().toLowerCase(),
+                weight: Math.max(0, Number(item?.weight ?? 0) || 0),
+            })),
+        }))
+}
+
+function buildModelRoutesPayload(routesList, t) {
+    const out = {}
+    for (const rule of routesList || []) {
+        const source = String(rule?.source || '').trim().toLowerCase()
+        if (!source) {
+            throw new Error(t('settings.modelRoutesInvalidSource'))
+        }
+        const rawTargets = Array.isArray(rule?.targets) ? rule.targets : []
+        const seen = new Set()
+        const cleaned = []
+        let totalWeight = 0
+        for (const item of rawTargets) {
+            const model = String(item?.model || '').trim().toLowerCase()
+            const weight = Math.max(0, Math.round(Number(item?.weight ?? 0) || 0))
+            if (!model) {
+                throw new Error(t('settings.modelRoutesInvalidTargets', { source }))
+            }
+            if (seen.has(model)) {
+                throw new Error(t('settings.modelRoutesDuplicateTarget', { source, target: model }))
+            }
+            seen.add(model)
+            cleaned.push({ model, weight })
+            totalWeight += weight
+        }
+        if (cleaned.length === 0 || totalWeight <= 0) {
+            throw new Error(t('settings.modelRoutesInvalidTargets', { source }))
+        }
+        out[source] = cleaned
+    }
+    return out
 }
 
 function parseJSONMap(raw, fieldName, t) {
@@ -118,6 +166,7 @@ function fromServerForm(data) {
             temporary: data.grok?.temporary ?? true,
         },
         model_aliases_text: JSON.stringify(data.model_aliases || {}, null, 2),
+        model_routes_list: modelRoutesObjToList(data.model_routes),
     }
 }
 
@@ -241,8 +290,10 @@ export function useSettingsForm({ apiFetch, t, onMessage, onRefresh, onForceLogo
 
     const saveSettings = useCallback(async () => {
         let modelAliases = {}
+        let modelRoutes = {}
         try {
             modelAliases = parseJSONMap(form.model_aliases_text, 'model_aliases', t)
+            modelRoutes = buildModelRoutesPayload(form.model_routes_list, t)
         } catch (e) {
             onMessage('error', e.message)
             return
@@ -251,6 +302,7 @@ export function useSettingsForm({ apiFetch, t, onMessage, onRefresh, onForceLogo
         const payload = {
             ...toServerPayload(form),
             model_aliases: modelAliases,
+            model_routes: modelRoutes,
         }
 
         setSaving(true)

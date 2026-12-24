@@ -15,21 +15,31 @@ type ConfigReader interface {
 
 func NormalizeOpenAIChatRequest(store ConfigReader, req map[string]any, traceID string) (StandardRequest, error) {
 	model, _ := req["model"].(string)
-	messagesRaw, _ := req["messages"].([]any)
-	if strings.TrimSpace(model) == "" || len(messagesRaw) == 0 {
-		return StandardRequest{}, fmt.Errorf("request must include 'model' and 'messages'")
-	}
 	target, ok := config.ResolveModelTarget(store, model)
 	if !ok {
+		if strings.TrimSpace(model) == "" {
+			return StandardRequest{}, fmt.Errorf("request must include 'model' and 'messages'")
+		}
 		return StandardRequest{}, fmt.Errorf("model %q is not available", model)
 	}
-	resolvedModel := target.Canonical
+	return NormalizeOpenAIChatRequestWithTarget(req, traceID, target, model)
+}
+
+func NormalizeOpenAIChatRequestWithTarget(req map[string]any, traceID string, target config.ModelTarget, requestedModel string) (StandardRequest, error) {
+	messagesRaw, _ := req["messages"].([]any)
+	if strings.TrimSpace(requestedModel) == "" || len(messagesRaw) == 0 {
+		return StandardRequest{}, fmt.Errorf("request must include 'model' and 'messages'")
+	}
+	resolvedModel := strings.TrimSpace(target.Canonical)
+	if resolvedModel == "" {
+		return StandardRequest{}, fmt.Errorf("model %q is not available", requestedModel)
+	}
 	defaultThinkingEnabled, searchEnabled, _ := config.GetModelConfig(resolvedModel)
 	thinkingEnabled := util.ResolveThinkingEnabled(req, defaultThinkingEnabled)
 	if config.IsNoThinkingModel(resolvedModel) {
 		thinkingEnabled = false
 	}
-	responseModel := strings.TrimSpace(model)
+	responseModel := strings.TrimSpace(requestedModel)
 	if responseModel == "" {
 		responseModel = resolvedModel
 	}
@@ -41,7 +51,7 @@ func NormalizeOpenAIChatRequest(store ConfigReader, req map[string]any, traceID 
 
 	return StandardRequest{
 		Surface:         "openai_chat",
-		RequestedModel:  strings.TrimSpace(model),
+		RequestedModel:  strings.TrimSpace(requestedModel),
 		ResolvedModel:   resolvedModel,
 		ResponseModel:   responseModel,
 		Messages:        messagesRaw,
@@ -70,7 +80,18 @@ func NormalizeOpenAIResponsesRequest(store ConfigReader, req map[string]any, tra
 	if !ok {
 		return StandardRequest{}, fmt.Errorf("model %q is not available", model)
 	}
-	resolvedModel := target.Canonical
+	return NormalizeOpenAIResponsesRequestWithTarget(req, traceID, target, model)
+}
+
+func NormalizeOpenAIResponsesRequestWithTarget(req map[string]any, traceID string, target config.ModelTarget, requestedModel string) (StandardRequest, error) {
+	model := strings.TrimSpace(requestedModel)
+	if model == "" {
+		return StandardRequest{}, fmt.Errorf("request must include 'model'")
+	}
+	resolvedModel := strings.TrimSpace(target.Canonical)
+	if resolvedModel == "" {
+		return StandardRequest{}, fmt.Errorf("model %q is not available", model)
+	}
 	defaultThinkingEnabled, searchEnabled, _ := config.GetModelConfig(resolvedModel)
 	thinkingEnabled := util.ResolveThinkingEnabled(req, defaultThinkingEnabled)
 	if config.IsNoThinkingModel(resolvedModel) {
