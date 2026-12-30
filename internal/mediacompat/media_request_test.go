@@ -158,14 +158,18 @@ func TestPromptForUpstreamCarriesCompositionAndDuration(t *testing.T) {
 	if err != nil {
 		t.Fatalf("normalize: %v", err)
 	}
-	prompt := image.PromptForUpstream()
-	if !strings.Contains(prompt, "a red fox") || !strings.Contains(prompt, "1:1 square") {
-		t.Fatalf("image prompt lost caller text or aspect: %q", prompt)
+	if prompt := image.PromptForUpstream(); prompt != "a red fox" {
+		t.Fatalf("image generation prompt must pass caller text verbatim, got %q", prompt)
 	}
 
-	portrait := (ImageRequest{Prompt: "cat", AspectRatio: "9:16"}).PromptForUpstream()
-	if !strings.Contains(portrait, "9:16") {
-		t.Fatalf("explicit aspect ratio must reach upstream: %q", portrait)
+	edit, err := NormalizeImageRequest(aliasStore{}, map[string]any{
+		"model": "muse-image", "prompt": "make it night", "aspect_ratio": "16:9",
+	}, SurfaceImagesEdit, []Reference{{Filename: "ref.png", ContentType: "image/png", Data: []byte("png")}})
+	if err != nil {
+		t.Fatalf("normalize edit: %v", err)
+	}
+	if editPrompt := edit.PromptForUpstream(); editPrompt != "make it night" {
+		t.Fatalf("image edit prompt must pass caller text verbatim, got %q", editPrompt)
 	}
 
 	video := VideoRequest{Prompt: "orbit", DurationSeconds: 8, AspectRatio: "16:9"}

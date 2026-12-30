@@ -1,11 +1,9 @@
 // Upstream prompt composition for media requests.
 //
-// Muse.ai exposes no model-side parameter for size, aspect ratio or video
-// length: the chat composer only takes text. A request that sets those fields
-// must therefore reach upstream *in the instruction*, otherwise the field is
-// silently ignored and the caller gets a different picture than it asked for.
-// Composition lives here so every media transport composes identically and the
-// history record keeps the caller's own wording.
+// Image requests pass the caller's prompt verbatim to Muse without synthetic
+// wrapper or composition text. Video requests still compose aspect and
+// duration instructions into the prompt because muse.ai's composer exposes no
+// dedicated duration or aspect-ratio parameters.
 
 package mediacompat
 
@@ -51,28 +49,14 @@ func containsAny(haystack string, needles ...string) bool {
 }
 
 // PromptForUpstream renders the instruction actually typed into the Muse
-// composer. The caller's prompt is preserved; direction is appended.
+// composer for image requests, preserving the caller's prompt verbatim without
+// synthetic wrapper, aspect, or cleanup boilerplate.
 func (r ImageRequest) PromptForUpstream() string {
 	base := strings.TrimSpace(r.Prompt)
 	if base == "" {
-		base = "Create an image."
+		return "Create an image."
 	}
-	parts := make([]string, 0, 4)
-	if r.IsEdit() {
-		count := len(r.References)
-		parts = append(parts, fmt.Sprintf(
-			"Edit the %d reference image(s) attached to this message, using only these attachments and no earlier media: %s",
-			count, base))
-	} else {
-		parts = append(parts, "Create a brand-new image from scratch (no earlier media, no asking for an original): "+base)
-	}
-	if instruction := aspectInstruction(r.Size, r.AspectRatio); instruction != "" {
-		parts = append(parts, instruction)
-	}
-	if r.IsEdit() {
-		parts = append(parts, "Return a clean picture: remove all text, watermarks, signatures and logos that came from the references")
-	}
-	return strings.Join(parts, ". ")
+	return base
 }
 
 // PromptForUpstream renders the video instruction with aspect and duration.

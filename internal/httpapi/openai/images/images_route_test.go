@@ -195,11 +195,11 @@ func TestGenerationsSendsWorkerContractAndReturnsB64(t *testing.T) {
 	if call.payload["mode"] != "generation" {
 		t.Fatalf("mode=%v", call.payload["mode"])
 	}
-	// Muse has no size parameter: the instruction must carry the caller's words
-	// plus the composition direction, not just the bare prompt.
+	// Image prompts pass the caller's text verbatim without synthetic wrappers,
+	// while raw size/aspect_ratio fields continue to travel in the payload.
 	prompt, _ := call.payload["prompt"].(string)
-	if !strings.Contains(prompt, "a red fox") || !strings.Contains(prompt, "1:1 square") {
-		t.Fatalf("prompt lost caller text or composition: %q", prompt)
+	if prompt != "a red fox" {
+		t.Fatalf("expected verbatim caller prompt, got %q", prompt)
 	}
 	if call.payload["n"] != float64(2) {
 		t.Fatalf("payload=%+v", call.payload)

@@ -480,7 +480,7 @@ data: [DONE]
 - 结果只包含本次生成：worker 打开全新 thread（非空即 `thread_isolation_error`），只读最后一个 agent 气泡内的图片，用户上传预览不会被当输出；参考图上传无可见回执时返回 502 `upload_unconfirmed`，且不会提交 prompt。
 - `response_format=url` 时 `data[i].url` 指向本网关 `GET /v1/images/media/{media_id}`，仅生成者可用（他人 404）；媒体归属表是进程内 TTL（默认 30 分钟），多实例/Vercel 部署请用 `b64_json`。
 - 媒体不套用文本的空输出重试：提交后超时只返回失败（上游可能已计费），只有提交前的 429 才轮换账号。
-- `size` / `aspect_ratio` 不是上游参数：muse.ai 的输入框只有文本，网关把它们写成构图指令随 prompt 一起发送，因此不会被静默丢弃。
+- `size` / `aspect_ratio` 会随请求结构传给 worker（muse.ai 输入框本身无独立参数），图片 `prompt` 按调用方原文透传，不再额外拼接包裹或构图/去水印模板句。
 - 图片返回原图尺寸：muse.ai 自 2026-11-19 起在聊天气泡里只画约 498px 的缩略图；worker 会点开图片查看器取更大的那张，取不到时回退缩略图并在 worker 日志记一条。
 - ⚠️ 媒体 DOM 选择器尚未用真实 Muse 账号验证，上线前请运行 `python scripts/muse_media_live_check.py`。
 
